@@ -137,7 +137,17 @@ class Emapper:
     def gene_prediction(self, args, infile):
         predictor = None
 
-        predictor = get_predictor(args, self.genepred)
+        # Only invoke get_predictor when we are actually going to run prodigal
+        # gene-prediction on this input. `self.genepred_is_prodigal` is set in
+        # __init__ to True iff (itype in {ITYPE_GENOME, ITYPE_META}) AND
+        # (genepred == "prodigal"). For proteins/CDS inputs, or for
+        # --genepred search runs, we must not construct ProdigalPredictor
+        # (which rejects non-genome/meta itypes with an EmapperException).
+        # Prior to the beta6 default flip this was accidentally safe because
+        # the old default was "search"; get_predictor returned None. With the
+        # new "prodigal" default this guard is required to preserve the
+        # AC-1c contract that proteins/CDS behavior is unchanged.
+        predictor = get_predictor(args, self.genepred) if self.genepred_is_prodigal else None
         # --resume skips gene prediction to resume from diamond/mmseqs/hmmer hits directly
         if predictor is not None and self.resume == False:
             predictor.predict(infile)

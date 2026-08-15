@@ -358,8 +358,9 @@ and only queries still unaligned escalate to higher sensitivity, up to a ceiling
 ### Gene prediction (genome / metagenome)
 
 ```bash
---genepred search             # default: genes inferred from blastx hits
---genepred prodigal           # predict with Prodigal (supports training)
+--genepred prodigal           # default: predict ORFs with Prodigal (recommended)
+--genepred search             # blastx-based gene inference (no external tool required;
+                              #   slow on large genomes)
 --trans_table N               # genetic code
 --training_genome FILE / --training_file FILE   # Prodigal training
 ```

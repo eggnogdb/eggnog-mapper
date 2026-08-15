@@ -113,11 +113,15 @@ def create_arg_parser():
     pg_genepred = parser.add_argument_group('Gene Prediction Options')
     
     pg_genepred.add_argument('--genepred', dest='genepred', type=str, choices = [GENEPRED_MODE_SEARCH, GENEPRED_MODE_PRODIGAL],
-                              default = GENEPRED_MODE_SEARCH,
+                              default = GENEPRED_MODE_PRODIGAL,
                               help=(
-                                  f'This is applied when --itype {ITYPE_GENOME} or --itype {ITYPE_META}. '
-                                  f'{GENEPRED_MODE_SEARCH}: gene prediction is inferred from Diamond/MMseqs2 blastx hits. '
-                                  f'{GENEPRED_MODE_PRODIGAL}: gene prediction is performed using Prodigal. '
+                                  f'Gene prediction method. Applied only when --itype {ITYPE_GENOME} or '
+                                  f'--itype {ITYPE_META}; ignored for proteins and CDS inputs. '
+                                  f'Default: {GENEPRED_MODE_PRODIGAL}. '
+                                  f'{GENEPRED_MODE_PRODIGAL}: ORFs are predicted by Prodigal (fast, '
+                                  f'recommended for most genome and metagenome inputs). '
+                                  f'{GENEPRED_MODE_SEARCH}: ORFs are inferred from Diamond/MMseqs2 blastx '
+                                  f'hits (no external tool required, but slow on large genomes). '
                               ))
 
     pg_genepred.add_argument('--trans_table', dest='trans_table', type=str, metavar='TRANS_TABLE_CODE',

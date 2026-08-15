@@ -31,6 +31,15 @@ CASES = {
     "metagenome": "metagenome.fna",
 }
 
+# Per-itype extra CLI flags for golden generation.
+# WHY: the tiny genome.fna fixture has ~1 kb contigs — too short for
+# prodigal -p single training. Prodigal errors out on such short sequences,
+# so we pin the genome golden to --genepred search (matching the pre-change
+# default). Metagenome uses the new prodigal default (no entry here).
+EXTRA_FLAGS: dict[str, list[str]] = {
+    "genome": ["--genepred", "search"],
+}
+
 
 def run_case(itype: str, fixture: str, out_dir: str, name: str) -> str:
     """Run emapper for one itype; return path to the .annotations file."""
@@ -47,6 +56,7 @@ def run_case(itype: str, fixture: str, out_dir: str, name: str) -> str:
         "--cpu", "1",
         "--override",
     ]
+    cmd += EXTRA_FLAGS.get(itype, [])
     subprocess.run(cmd, check=True, env=env, cwd=out_dir)
     ann = pjoin(out_dir, f"{name}.emapper.annotations")
     if not os.path.exists(ann):

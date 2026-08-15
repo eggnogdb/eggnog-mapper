@@ -178,6 +178,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **CI migrated from Travis to GitHub Actions** (Python 3.9–3.11); the
   `biopython` floor in `requirements.txt` was raised to `>=1.79` to match
   `setup.cfg`. The README no longer directs production users to install v2.
+- **`--genepred` default changed from `search` to `prodigal`** for
+  `--itype genome` and `--itype metagenome`. Prodigal is faster and more
+  accurate for most genome/metagenome inputs; whole-genome blastx is
+  impractical (a PAO1 6.26 Mbp run did not finish in 50 minutes with the
+  old default). `--genepred search` (blastx-based ORF inference, no
+  external tool required) remains fully supported when specified
+  explicitly. The `metagenome` self-test golden has been regenerated with
+  prodigal ORF ids; the `genome` self-test is pinned to `--genepred search`
+  because the bundled fixture contains contigs too short for prodigal
+  single-genome training. Inert for `--itype proteins` and `--itype CDS`.
 
 ### Fixed
 

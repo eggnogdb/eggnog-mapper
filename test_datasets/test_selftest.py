@@ -34,6 +34,16 @@ CASES = {
     "metagenome": "metagenome.fna",
 }
 
+# Per-itype extra CLI flags for the parametrized self-test.
+# WHY: the tiny genome.fna fixture has ~1 kb contigs — too short for
+# prodigal -p single training. Prodigal errors out on such short sequences,
+# so we pin the genome case to --genepred search so it compares against the
+# unchanged genome.annotations golden. Metagenome exercises the new prodigal
+# default (no entry here).
+EXTRA_FLAGS: dict[str, list[str]] = {
+    "genome": ["--genepred", "search"],
+}
+
 _have_data = os.path.isdir(DATA) and os.path.isdir(FIX) and os.path.isdir(GOLDEN)
 pytestmark = pytest.mark.skipif(
     not _have_data,
@@ -92,7 +102,7 @@ def test_itype_annotations_match_golden(itype, fixture, tmp_path):
     golden = pjoin(GOLDEN, f"{itype}.annotations")
     if not os.path.exists(golden):
         pytest.skip(f"golden missing for {itype}")
-    ann = _run(itype, fixture, str(tmp_path))
+    ann = _run(itype, fixture, str(tmp_path), extra=EXTRA_FLAGS.get(itype, []))
     assert os.path.exists(ann), f"no annotations produced for {itype}"
     got, want = _data_rows(ann), _data_rows(golden)
     missing = want - got
