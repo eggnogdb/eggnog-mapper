@@ -10,3 +10,6 @@ include LICENSE.txt
 # Include setup.py
 include setup.py
 include setup.cfg
+
+# Cython extension sources — required so pip can build extensions from sdist
+recursive-include eggnogmapper *.pyx

@@ -30,3 +30,4 @@ task-log.md
 .coverage
 task-log-design.md
 
+dist/
