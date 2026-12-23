@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -58,8 +59,44 @@ USER_AGENT = f"eggnog-mapper/{__VERSION__} (download_eggnog_data.py)"
 CHUNK = 1024 * 1024  # 1 MB stream chunks
 
 
+# The data server answers 429 while all its download slots are in use.
+BUSY_STATUS = (429, 503)
+BUSY_WAIT_FIRST = 30  # seconds before the first retry; doubles each time
+BUSY_WAIT_LONGEST = 300
+BUSY_WAIT_TOTAL = 6 * 3600
+
+
 class DownloadError(Exception):
     pass
+
+
+def _open_when_free(req):
+    """Open a request, waiting for a free slot while the server is busy.
+
+    Args:
+        req: The ``Request`` to open.
+
+    Returns:
+        The open HTTP response.
+
+    Raises:
+        HTTPError: On any other HTTP error, or when the server is still busy
+            after ``BUSY_WAIT_TOTAL`` seconds.
+    """
+    wait = BUSY_WAIT_FIRST
+    waited = 0
+    while True:
+        try:
+            return urlopen(req)
+        except HTTPError as exc:
+            if exc.code not in BUSY_STATUS or waited >= BUSY_WAIT_TOTAL:
+                raise
+            exc.close()
+        print(colorify(f"  the server is busy; trying again in {wait} s "
+                       "(Ctrl-C to stop)", "yellow"), flush=True)
+        time.sleep(wait)
+        waited += wait
+        wait = min(wait * 2, BUSY_WAIT_LONGEST)
 
 
 def _http_get(url, dest_path=None):
@@ -67,7 +104,7 @@ def _http_get(url, dest_path=None):
     and returns the sha256 hex digest of the downloaded bytes."""
     req = Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with urlopen(req) as r:
+        with _open_when_free(req) as r:
             if dest_path is None:
                 return r.read()
             h = hashlib.sha256()
@@ -366,7 +403,7 @@ def _download_atomic(url: str, dest: Path, chunk: int = 1 << 20) -> None:
     req = Request(url, headers={"User-Agent": USER_AGENT})
     success = False
     try:
-        with urlopen(req) as r:
+        with _open_when_free(req) as r:
             # Capture Content-Length before the read loop so we can verify
             # the downloaded size afterwards.
             cl_header: str | None = r.headers.get("Content-Length")
