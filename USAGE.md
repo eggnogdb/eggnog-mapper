@@ -412,7 +412,7 @@ Annotation time with 8 CPUs on a shared server, sequence search not included:
 
 | Input | With the file | Without it |
 |---|---|---|
-| Human proteome, 19,700 seeds, first run | 5 s | 8 min 27 s |
+| Human proteome, 19,700 seeds, first run | 5 s | 3 to 8.5 min, depending on the disk |
 | Human proteome, 19,700 seeds, file in the disk cache | 2 s | |
 | 20,000 seeds taken at random from the whole database, first run | 5 min 4 s | |
 

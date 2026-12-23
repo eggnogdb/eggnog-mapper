@@ -23,7 +23,8 @@ the prior tag was `v3.0.0-beta6`.  For the complete v3 feature list see the
   `--report_orthologs`) computes annotations as before. Disable it with
   `--no_annotation_cache`.
   Annotating the human proteome (19,700 seeds, 8 CPUs, sequence search not
-  included) takes 5 seconds instead of 8.5 minutes. The gain is smaller when the
+  included) takes 5 seconds. Computing them took between 3 and 8.5 minutes,
+  depending on the disk. The gain is smaller when the
   seeds are spread over the whole database and the file is not in the disk cache.
   The file takes 17 GB on disk (about 5 GB to download).
   Existing 3.0 users only need this one new file: run `download_eggnog_data.py`
