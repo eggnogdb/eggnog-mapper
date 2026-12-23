@@ -9,6 +9,8 @@ All actual annotation logic lives in eggnog-annotator. This module owns
 only the hit parsing and the emapper-specific tuple packaging.
 """
 
+from __future__ import annotations
+
 import logging
 import os
 import sys

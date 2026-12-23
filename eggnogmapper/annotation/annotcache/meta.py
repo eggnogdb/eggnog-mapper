@@ -57,7 +57,7 @@ REASON_PFAM_REALIGN: str = "pfam_realign"
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class GateInputs:
     """Snapshot of the Annotator state that the gate inspects.
 
@@ -84,7 +84,7 @@ class GateInputs:
     md5: bool  # passthrough; md5 column is appended post-cache, never gated
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class CacheGateResult:
     """Result of the AND-gate evaluation.
 
@@ -98,7 +98,7 @@ class CacheGateResult:
     reason: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class CacheMeta:
     """Typed representation of the cache ``meta`` table.
 

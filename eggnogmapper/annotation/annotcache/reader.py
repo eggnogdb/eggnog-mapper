@@ -110,7 +110,7 @@ _BULK_CHUNK: int = 900
 SeedStatus = Literal["ANNOTATED", "COMPUTED_NO_ANNOTATION", "UNKNOWN"]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class CachedRow:
     """One row loaded from the annotation cache.
 

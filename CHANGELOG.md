@@ -55,6 +55,7 @@ the prior tag was `v3.0.0-beta6`.  For the complete v3 feature list see the
   `--tax_scope` again.
 - Interrupted or incomplete downloads of the new file are detected and removed.
 - Installation from the source package failed when Cython was present.
+- Annotation failed to start with Python 3.9.
 
 ## [3.0.0-beta6] — 2026-08-12
 
