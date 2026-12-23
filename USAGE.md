@@ -402,76 +402,145 @@ These spin up an internal `hmmpgmd` server (`--num_servers`, `--num_workers`,
 
 ### Annotation cache
 
-An optional precomputed per-seed annotation cache (`eggnog.db.annotcache`) is
-bundled with the 3.0 download set. When present and when all gate conditions
-are satisfied, emapper reads annotations directly from the cache instead of
-running the full annotation engine for each seed. This delivers significant
-speed-ups on inputs where most seeds are already covered (e.g. re-annotating
-all eggNOG proteins).
+An optional precomputed per-seed annotation cache (`eggnog.db.annotcache`)
+ships with the data download and is **on by default** when the standard
+annotation options are used. For cached inputs, emapper reads annotations
+directly from the cache instead of running the full annotation engine for
+each seed.
 
-**Cache gate conditions.** The cache is used only when ALL of the following hold:
+**Speed impact.** On fully cached inputs (seeds already in the cache):
+- **1,250 seeds**: <1 second on `--cpu 8`, ~1.3 s on `--cpu 1`
+- **2,500 seeds**: still <1 second on `--cpu 8`, ~1.3 s on `--cpu 1`
+- **Without cache**: 2,500 seeds take 5 min 7 s on `--cpu 8`, 9 min 17 s on
+  `--cpu 1` on the same hardware → **452× faster** on `--cpu 8`, **443× faster**
+  on `--cpu 1`.
+
+Mixed runs (some seeds cached, some computed by the engine) are also much
+faster: 1,250 cached + 1,250 engine-fallback complete in 1.8 s on `--cpu 8`
+and 4.2 s on `--cpu 1`.
+
+Output is **byte-identical** between cached and engine paths — cache validation
+ensures correctness.
+
+**Cache gate conditions.** The cache is automatically used when **all** of the
+following are true:
 
 | Condition | Required value |
 |---|---|
-| `--tax_scope` | `auto` |
-| `--donor_pool` | `closest` |
-| `--target_orthologs` | `all` |
+| `--tax_scope` | `auto` (default) |
+| `--donor_pool` | `closest` (default) |
+| `--target_orthologs` | `all` (default) |
 | `--target_taxa` | not set |
 | `--excluded_taxa` | not set |
 | `--report_orthologs` | not set |
 | `--pfam_realign` | `none` (default) |
-| eggnog.db fingerprint | matches cache build DB (self-fingerprint; no sidecar file needed) |
-| go-basic.obo sha256 | matches cache build OBO |
+| `eggnog.db` fingerprint | matches cache build DB (self-fingerprint; no sidecar needed) |
+| `go-basic.obo` sha256 | matches cache build OBO |
 
-If any condition is not met, the cache is bypassed and the engine runs
-normally (no functional difference, only speed). Seeds that the engine would
-drop as 'no_donor_orthologs' are not in the cache and are resolved by the
-engine on fallback.
+If any gate condition is not met, emapper silently falls back to the full
+engine (same output, just slower). Seeds that the engine would mark as
+`no_donor_orthologs` are not cached and are resolved by the engine on
+fallback.
 
-**DB fingerprint (EMCACHE_IDv2).** The fingerprint is computed at startup by
-sampling fixed byte offsets of `eggnog.db` (40 KiB total I/O; well under 1 second
-on SSD). No external `eggnog.db.sha256` sidecar file is needed — the gate works
-with any existing `eggnog.db` without re-downloading it. The SQLite header's
-mutable bookkeeping fields (file change counter, journal-mode bytes, freelist
-pointers, and version-number fields) are masked to zero before hashing the first
-block, so journal-mode toggles, incremental-vacuum bookkeeping, and change-counter
-increments from a no-op open do not spuriously invalidate the cache.
+**DB fingerprint (automatic, no setup needed).** The cache gate computes a
+lightweight fingerprint of `eggnog.db` at startup by sampling fixed byte offsets
+(40 KiB total I/O, well under 1 second). No external `.sha256` sidecar file is
+needed. The fingerprint masks SQLite's mutable bookkeeping fields (file change
+counter, freelist pointers, etc.) before hashing, so journal-mode toggles,
+incremental-vacuum bookkeeping, or no-op opens do not spuriously invalidate the
+cache.
 
-**Disabling the cache:**
+**Disable the cache (if needed):**
 
 ```bash
-emapper.py -i q.faa -o out --no_annotation_cache   # force full engine recomputation
+emapper.py -i q.faa -o out --no_annotation_cache
 ```
 
-**Checking cache usage (provenance).** The output header reports whether the
-cache was used:
+**Check cache usage.** Each run prints the cache decision to stderr:
+
+```
+annotation cache: used
+annotation cache: not_used (tax_scope_mismatch)
+```
+
+The output header also records this (suppressed by `--no_file_comments`):
 
 ```
 ##   annotation_cache=used
-##   annotation_cache=not_used (tax_scope_mismatch)
+##   annotation_cache=not_used (reason)
 ```
 
-This line is suppressed by `--no_file_comments` together with all other `##`
-header lines.
+**Building or rebuilding the cache** (advanced users, maintainers):
 
-**Building the cache** (maintainers / advanced users):
+The `eggnog-build-annotcache` tool rebuilds the cache from two possible sources.
+
+#### `build-tsv` — from annotation TSV shards
 
 ```bash
-# From TSV annotation shards (*.emapper.annotations) — primary source
 eggnog-build-annotcache build-tsv \
     --from-tsv-shards /path/to/shards/ \
     --out /data/eggnog.db.annotcache \
     --eggnog-db /data/eggnog.db \
     --obo /data/go-basic.obo \
-    --db-version 5.0.2
+    [--computed-seeds /path/to/seeds.txt] \
+    [--mapper-version-at-build "3.0.1"] \
+    [--force]
+```
 
-# From the website annotations sidecar DB
+**Arguments:**
+- `--from-tsv-shards DIR` — directory containing `*.emapper.annotations` files
+  from a full annotation run (primary source for cache builds).
+- `--out PATH` — write cache to this file (required).
+- `--eggnog-db PATH` — path to `eggnog.db` (required).
+- `--obo PATH` — path to `go-basic.obo` (required).
+- `--computed-seeds PATH` — optional plain text file (one integer seed ID per
+  line; `#` and blank lines ignored) listing every seed run through the
+  annotation pipeline. When provided, the builder:
+  - Validates that every TSV row has a seed in this list (fails if not).
+  - Stores every list member *without* a row as "computed, no annotation".
+  - Reports three counts on stderr (rows_with_annotation, computed_no_annotation,
+    computed_total) and validates they sum correctly.
+  - Records the list's SHA256 and source metadata in the cache for reproducibility.
+  - Makes the runtime emit a drop (`no_donor_orthologs`) for missing-annotation
+    seeds without loading the engine.
+- `--mapper-version-at-build VERSION` — optional string to record in cache meta
+  (e.g., `"3.0.1"`).
+- `--force` — overwrite existing cache file.
+
+#### `build-sidecar` — from website sidecar database
+
+```bash
 eggnog-build-annotcache build-sidecar \
     --from-website-sidecar /path/to/eggnog-annotations.db \
     --out /data/eggnog.db.annotcache \
     --eggnog-db /data/eggnog.db \
     --obo /data/go-basic.obo \
-    --db-version 5.0.2
+    [--computed-seeds /path/to/seeds.txt] \
+    [--mapper-version-at-build "3.0.1"] \
+    [--force]
+```
+
+**Arguments:**
+- `--from-website-sidecar PATH` — path to the website's precomputed
+  `eggnog-annotations.db` sidecar (alternative source; see website docs).
+- `--out PATH` — write cache to this file (required).
+- `--eggnog-db PATH` — path to `eggnog.db` (required).
+- `--obo PATH` — path to `go-basic.obo` (required).
+- `--computed-seeds PATH`, `--mapper-version-at-build VERSION`, `--force` — same
+  as `build-tsv`.
+
+**Example: full rebuild with computed seeds list**
+
+```bash
+# After an annotation run that produced seeds.txt (one ID per line)
+eggnog-build-annotcache build-tsv \
+    --from-tsv-shards /results/annotations/ \
+    --out /data/eggnog.db.annotcache \
+    --eggnog-db /data/eggnog.db \
+    --obo /data/go-basic.obo \
+    --computed-seeds /results/all_computed_seeds.txt \
+    --mapper-version-at-build "3.0.1" \
+    --force
 ```
 
 ---

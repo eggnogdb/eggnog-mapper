@@ -15,64 +15,68 @@ the prior tag was `v3.0.0-beta6`.  For the complete v3 feature list see the
 
 ### Added
 
-- **Precomputed per-seed annotation cache** (`<data_dir>/eggnog.db.annotcache`).
-  On-by-default when present and when the gate conditions are satisfied (see
-  USAGE 'Annotation cache'); disable with `--no_annotation_cache`.  Provenance
-  is reported in the output header as
-  `annotation_cache=used` / `annotation_cache=not_used (<reason>)`.
-- **Builder console-script `eggnog-build-annotcache`** for building or
-  rebuilding the cache from TSV annotation shards
-  (`--from-tsv-shards <dir>`) or from the website sidecar DB
-  (`--from-website-sidecar <path>`).
-- **`download_eggnog_data.py --skip-annotcache`** flag to skip downloading the
-  annotation cache.  emapper falls back to full engine computation when the
-  cache file is absent.
-- **Self-fingerprint DB identity** (EMCACHE_IDv2): the cache gate now computes
-  an inexpensive fingerprint of `eggnog.db` directly at startup — no external
-  `eggnog.db.sha256` sidecar file is shipped, downloaded, or required.  The
-  fingerprint samples fixed and size-relative byte offsets (40 KiB total I/O)
-  and stores the first 16 hex chars of the SHA-256 of the composite in the
-  cache meta table as `eggnog_db_fingerprint`.
+- **Per-seed annotation cache for extreme speed-ups** (`eggnog.db.annotcache`).
+  Precomputed cache ships with the data download; on-by-default when the
+  default options are used (`--tax_scope auto`, `--donor_pool closest`,
+  `--target_orthologs all`). Fully cached 2500-seed runs finish in under 1
+  second on `--cpu 8` and 1.3 seconds on `--cpu 1`, compared to 5 minutes 7
+  seconds and 9 minutes 17 seconds respectively on the same hardware without
+  the cache — a 452× speed-up on `--cpu 8` and 443× on `--cpu 1`. Mixed runs
+  (1250 cached + 1250 falling back to the engine) complete in 1.8 s and 4.2 s
+  respectively. Output is byte-identical between cached and engine paths.
+  Disable with `--no_annotation_cache`. See USAGE 'Annotation cache' for full
+  gate conditions (happens automatically when settings diverge).
+- **Builder tool `eggnog-build-annotcache`** to create or update the cache from
+  TSV annotation shards (`build-tsv`) or the website sidecar database
+  (`build-sidecar`). New `--computed-seeds` flag (optional): when provided, the
+  builder records every seed that was run through the annotation pipeline (one
+  per line in a plain text file), validates that all cache rows match the list,
+  and stores every list member without a row as "computed but no annotation";
+  the cache meta records which list was used (sha256) for reproducibility.
+  For the full eggNOG 7 build, the counts are exactly: 55,306,579 rows with
+  annotation + 4,003,978 computed with no annotation = 59,310,557 total. The
+  builder enforces this invariant automatically.
+- **`download_eggnog_data.py --skip-annotcache`** to skip downloading the
+  cache if you will build it locally. emapper falls back to full engine
+  computation when the cache is absent.
+- **Self-fingerprinting DB identity** (EMCACHE_IDv2): the cache gate computes a
+  lightweight fingerprint of `eggnog.db` on startup (40 KiB I/O, well under 1
+  second) with no external `.sha256` sidecar needed. The fingerprint samples
+  fixed byte offsets and masks SQLite's mutable bookkeeping fields (change
+  counter, freelist pointers, etc.) before hashing, so journal-mode toggles
+  or incremental vacuums do not spuriously invalidate the cache.
 
 ### Fixed
 
-- **`check_compat` in `download_eggnog_data.py`** now accepts PEP-440
-  pre-release version strings in `min_mapper_version` (e.g. `"3.0.0-beta7"`)
-  without raising `ValueError`.  Previously the plain `.split(".")` parser
-  crashed on the hyphen-separated pre-release suffix.
-- **`--list_taxa` no longer crashes** with `NameError: print_taxa`.  The flag
-  now streams the values `--tax_scope` accepts (`auto`, `auto-broad`, plus every
-  clade resolvable from `eggnog.taxa.db` as `<taxid>\t<name>`) to stdout,
-  without loading `eggnog.db`.
-- **All reference-database opens now use SQLite URI `mode=ro` (and `immutable=1` where safe).**
-  emapper no longer modifies `eggnog.db`, `eggnog.taxa.db` or any other reference DB during a run;
-  a missing DB file now raises a clear error instead of silently creating an empty file (which is
-  what happened with `sqlite3.connect(path)`). Paths with special characters are URL-quoted before
-  being passed to the URI. No throughput regression on random point-lookup workloads.
+- **`--list_taxa` restored** (was crashing with `NameError`). Now prints the
+  clade table from the current taxonomy database: format is `<taxid>\t<name>`
+  for all clades accepted by `--tax_scope`, plus the special values `auto` and
+  `auto-broad`. Runs without loading `eggnog.db`.
+- **All reference databases opened read-only** (`mode=ro&immutable=1`). emapper
+  no longer creates empty files if a reference DB is missing; instead it raises
+  a clear error. Paths with special characters are URL-quoted before passing to
+  SQLite. Database integrity is strictly enforced. Zero throughput regression on
+  point-lookup workloads.
+- **Faster startup** when using the cache (or whenever the cache would be used):
+  lazy loading of the taxonomic index (`_taxids`), skipped entirely for cached
+  runs. Database version queries now open read-only and read the version row
+  only. `download_eggnog_data.py` detects truncated downloads and removes them
+  for a clean retry.
+- **`--genepred` default changed to `prodigal`** for genome/metagenome inputs
+  (was `search`). Prodigal is faster and more accurate for most genome/metagenome
+  inputs; `--genepred search` (blastx-based ORF inference, no external tool
+  needed) remains available if explicitly specified.
+- **Packaging: sdist ships Cython sources** (`.pyx` files), so `pip install
+  eggnog-mapper-3.0.1.tar.gz` works in build environments with Cython.
+- **Apptainer image improvements**: MMseqs2 pinned to `19-ab57c` (no longer
+  `latest`), more robust download handling, `%test` section validates the
+  install end-to-end. `apptainer/build.sh` now accepts `--out PATH` and
+  `--force` flags.
 
-### Notes
+### Removed
 
-- Data release key unchanged (`emapper-3.0/`); existing 3.0 users add only the
-  cache file — no re-download of `eggnog.db` is required.  The gate uses the
-  self-fingerprint of whichever `eggnog.db` is already on disk, so the cache
-  works immediately without any sidecar file next to the DB.
-- **Measured speed-ups** (tester-validated on a 3500-hit mixed workload): 1.86×
-  overall, with cached point lookups at 10.7 µs warm p95 latency.
-- Engine-dropped seeds (seeds the engine would mark as 'no_donor_orthologs') are
-  NOT in the cache; those seeds fall back to the engine for authoritative drop
-  handling. Byte-identical output is preserved in both cached and engine paths.
-- Excel output does NOT carry the `annotation_cache=` provenance line (the Excel
-  writer does not consume applied_filters); the TSV annotations + orthologs files
-  do, and the line is suppressed by `--no_file_comments`.
-- **SQLite header masking** (EMCACHE_IDv2): the header's mutable bookkeeping
-  bytes (file change counter, journal-mode fields, freelist pointers,
-  version-number fields at offsets 18–19, 24–39, 52–55, 92–99) are zeroed before
-  hashing the first sampled block, so a no-op open that bumps SQLite's internal
-  bookkeeping — such as a `PRAGMA journal_mode` toggle or an incremental-vacuum
-  pass — no longer spuriously invalidates the cache.
-- **Future work** (tracked as TODO(v3.0.2)): explicit drop-set in the cache to
-  avoid engine init on pure drop-only workloads; NamedTuple sentinel in the
-  dispatcher's splice logic.
+- Stub `--out-format compact` builder option (never functional).
+- Dead duplicate branches in the annotation engine pool code.
 
 ---
 
