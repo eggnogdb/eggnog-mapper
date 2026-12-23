@@ -176,13 +176,12 @@ if __name__ == "__main__":
 
     ##
 
-    set_data_path(resolve_backend(args.db_backend))
-
-    if "EGGNOG_DATA_DIR" in os.environ:
-        set_data_path(os.environ["EGGNOG_DATA_DIR"])
-
     if args.data_dir:
         set_data_path(args.data_dir)
+    elif "EGGNOG_DATA_DIR" in os.environ:
+        set_data_path(os.environ["EGGNOG_DATA_DIR"])
+    else:
+        set_data_path(resolve_backend(args.db_backend))
 
     data_path = get_data_path()
 

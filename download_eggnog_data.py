@@ -583,11 +583,14 @@ def main():
 
     args = parser.parse_args()
 
-    set_data_path(resolve_backend(DEFAULT_BACKEND))
-    if "EGGNOG_DATA_DIR" in os.environ:
-        set_data_path(os.environ["EGGNOG_DATA_DIR"])
+    # The default directory does not exist in a pip installation, so it is only
+    # checked when it is the one to use.
     if args.data_dir:
         set_data_path(args.data_dir)
+    elif "EGGNOG_DATA_DIR" in os.environ:
+        set_data_path(os.environ["EGGNOG_DATA_DIR"])
+    else:
+        set_data_path(resolve_backend(DEFAULT_BACKEND))
     data_path = get_data_path()
 
     base_url = f"https://data.cgmlab.org/eggnog-mapper/emapper-{args.release}/data"
