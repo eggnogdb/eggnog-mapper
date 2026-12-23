@@ -474,6 +474,12 @@ def download_annotcache(base_url, data_path, manifest, verify, force):
             # by _download_atomic; re-raise so the caller exits non-zero.
             raise
 
+    # Only the .gz can be on the server, and its size says nothing about the
+    # local file. Local files are written atomically, so one that exists is complete.
+    if not force and cache_dest.exists():
+        print(colorify("  already present: eggnog.db.annotcache (use -f to download it again)", "yellow"))
+        return
+
     # Attempt 2: 404 on the plain name → try the .gz fallback.
     gz_dest = Path(data_path) / "eggnog.db.annotcache.gz"
     try:

@@ -400,3 +400,18 @@ class TestDownloadAnnotcacheDropin:
         assert not (tmp_path / "eggnog.db.annotcache.gz").exists(), (
             ".gz file must be removed after decompression"
         )
+
+    def test_gz_only_server_does_not_download_twice(
+        self, local_server, tmp_path: Path, capsys
+    ) -> None:
+        """With only the .gz on the server, an installed file is kept unless forced."""
+        base_url, routes = local_server
+        routes["/eggnog.db.annotcache.gz"] = gzip.compress(b"new")
+        cache_dest = tmp_path / "eggnog.db.annotcache"
+        cache_dest.write_bytes(b"installed")
+
+        download_annotcache(base_url, str(tmp_path), None, False, False)
+        assert cache_dest.read_bytes() == b"installed"
+
+        download_annotcache(base_url, str(tmp_path), None, False, True)
+        assert cache_dest.read_bytes() == b"new"
