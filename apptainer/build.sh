@@ -104,7 +104,9 @@ echo "  archive : ${SRC_ARCHIVE} ($(du -sh "$SRC_ARCHIVE" | cut -f1))"
 echo ""
 
 # ── build ────────────────────────────────────────────────────────────────────
-apptainer build \
+FORCE_ARG=()
+[[ "$FORCE" == "1" ]] && FORCE_ARG=(--force)
+apptainer build "${FORCE_ARG[@]}" \
     --build-arg EMAPPER_VERSION="${EMAPPER_VERSION}" \
     --build-arg DIAMOND_VERSION="${DIAMOND_VERSION}" \
     --build-arg MMSEQS_VERSION="${MMSEQS_VERSION}" \
