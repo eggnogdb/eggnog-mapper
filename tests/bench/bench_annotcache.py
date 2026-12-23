@@ -1,8 +1,7 @@
 """Benchmark for the annotation cache format selection (§9 of tech design).
 
-Measures plain-SQLite vs compact-SQLite for size, cold/warm lookup
-latency, build throughput, and round-trip correctness.  Prints a
-VERDICT line that determines the default format for v3.0.1.
+Measures plain-SQLite for size, cold/warm lookup latency, build throughput,
+and round-trip correctness.  Prints a VERDICT line.
 
 Run as a standalone script (not via pytest)::
 
@@ -17,8 +16,6 @@ Switch to compact only when BOTH:
   (b) compact.lookup_cold_p95_us <= 1.5 * plain.lookup_cold_p95_us
 
 Otherwise: VERDICT: PLAIN SQLITE.
-Since CompactWriter is a stub in v3.0.1, the verdict is always
-VERDICT: PLAIN SQLITE (compact not implemented).
 """
 
 from __future__ import annotations
@@ -325,22 +322,6 @@ def main() -> None:
         f"{plain_size / 1e9:.3f} GB"
     )
 
-    # --- Build compact cache (stub — always NotImplementedError) ---
-    compact_implemented = False
-    compact_size = None
-    compact_build_s = None
-    compact_metrics: dict[str, float] = {}
-
-    try:
-        from eggnogmapper.annotation.annotcache.builder.writer import CompactWriter  # noqa: F401
-        # CompactWriter.__init__ raises NotImplementedError immediately.
-        CompactWriter(plain_path + ".compact", tmp_dir=tmp_dir, meta_dict={})
-        compact_implemented = True
-    except NotImplementedError:
-        print(
-            "[bench] COMPACT writer not implemented — defaulting to plain"
-        )
-
     # --- Lookup latency (plain) ---
     rng = random.Random(_RANDOM_SEED)
     sample_ids_for_lookup = [int(r[0]) for r in rng.sample(rows, min(10_000, actual_n))]
@@ -366,24 +347,7 @@ def main() -> None:
         sys.exit(1)
 
     # --- Decision rule ---
-    # Compact is not implemented in v3.0.1 → always pick plain.
-    if not compact_implemented:
-        verdict = "VERDICT: PLAIN SQLITE (compact not implemented)"
-    else:
-        # Both writers work — apply §9 decision rule.
-        size_ratio = compact_size / plain_size  # type: ignore[operator]
-        cold_ratio = (
-            compact_metrics["lookup_cold_p95_us"]
-            / plain_metrics["lookup_cold_p95_us"]
-        )
-        if size_ratio <= 0.60 and cold_ratio <= 1.5:
-            verdict = "VERDICT: COMPACT"
-        else:
-            verdict = (
-                f"VERDICT: PLAIN SQLITE "
-                f"(compact size_ratio={size_ratio:.2f} cold_ratio={cold_ratio:.2f}; "
-                f"thresholds: size<=0.60, cold<=1.5)"
-            )
+    verdict = "VERDICT: PLAIN SQLITE"
 
     print()
     print("=" * 60)

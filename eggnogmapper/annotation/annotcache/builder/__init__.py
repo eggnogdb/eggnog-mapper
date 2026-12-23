@@ -1,7 +1,20 @@
-"""Builder package for the eggnog-mapper per-seed annotation cache."""
+"""Builder package for the eggnog-mapper per-seed annotation cache.
+
+Submodules:
+    computed_seeds: ``PlainBitset`` + ``load_computed_seeds`` for the
+        optional ``--computed-seeds`` universe-of-seeds declaration.
+    writer: ``PlainWriter`` + ``BuilderInvariantError`` (importable as
+        ``from eggnogmapper.annotation.annotcache.builder.writer import
+        BuilderInvariantError``).  Not re-exported here to avoid a circular
+        import — ``writer.py`` imports :class:`CacheRow` from this module.
+    tsv_source / sidecar_source: the two row generators.
+    cli: ``main()`` plus ``build_from_tsv_shards`` / ``build_from_sidecar``.
+"""
 
 from dataclasses import dataclass
 from typing import Optional
+
+__all__ = ["CacheRow"]
 
 
 @dataclass

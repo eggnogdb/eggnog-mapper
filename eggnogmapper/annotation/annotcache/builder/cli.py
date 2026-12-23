@@ -16,10 +16,7 @@ Usage::
         --obo /data/go-basic.obo \\
         --db-version 5.0.2
 
-Both subcommands write a plain-SQLite annotation cache.  The
-``--out-format compact`` option is a stub that raises
-``NotImplementedError`` and will be implemented once the §9 bench
-measurement selects the compact format.
+Both subcommands write a plain-SQLite annotation cache.
 """
 
 from __future__ import annotations
@@ -100,6 +97,7 @@ def build_from_tsv_shards(
     db_version: str,
     tmp_dir: str,
     seed_list: Optional[str] = None,
+    computed_seeds: Optional[Path] = None,
     mapper_version_at_build: Optional[str] = None,
 ) -> None:
     """Build an annotation cache from a directory of TSV shard files.
@@ -107,6 +105,15 @@ def build_from_tsv_shards(
     Streams all ``*.emapper.annotations`` files in ``shards_dir``,
     deduplicates by seed_id (first occurrence wins), and writes a
     plain-SQLite cache to ``out_path``.
+
+    When ``computed_seeds`` is provided the writer enables the schema-v2
+    short-circuit path: every emitted row's seed id must be a member of
+    the declared list, and any member never emitted is recorded in the
+    ``cache_no_annot`` table as ``COMPUTED_NO_ANNOTATION``.
+
+    If both ``seed_list`` and ``computed_seeds`` are provided, the
+    ``seed_list`` filter must be a subset of the ``computed_seeds``
+    universe (enforced before streaming).
 
     Args:
         shards_dir: Directory containing ``*.emapper.annotations`` shards.
@@ -118,9 +125,14 @@ def build_from_tsv_shards(
         tmp_dir: Scratch directory for the temporary writer file.
         seed_list: Optional path to a file of integer seed IDs (one per
             line).  When provided, only those seeds are written.
+        computed_seeds: Optional path to the full computed-seeds universe
+            (one decimal id per line).  Enables schema-v2 features.
         mapper_version_at_build: emapper version string; defaults to
             ``eggnogmapper.version.__VERSION__``.
     """
+    from eggnogmapper.annotation.annotcache.builder.computed_seeds import (
+        load_computed_seeds,
+    )
     from eggnogmapper.annotation.annotcache.builder.tsv_source import stream_tsv_shards
     from eggnogmapper.annotation.annotcache.builder.writer import (
         PlainWriter,
@@ -138,6 +150,36 @@ def build_from_tsv_shards(
         with open(seed_list, encoding="utf-8") as fh:
             seed_set = frozenset(int(line.strip()) for line in fh if line.strip())
         _logger.info("build_from_tsv_shards: seed_list loaded (%d seeds)", len(seed_set))
+
+    # Load the computed-seeds universe (streaming — never a Python set of 59M).
+    computed_bitset = None
+    computed_sha = None
+    computed_count = None
+    computed_source = None
+    if computed_seeds is not None:
+        _logger.info(
+            "build_from_tsv_shards: streaming --computed-seeds from %s …",
+            computed_seeds,
+        )
+        computed_bitset, computed_sha, computed_count = load_computed_seeds(
+            computed_seeds
+        )
+        computed_source = computed_seeds.name
+        _logger.info(
+            "build_from_tsv_shards: --computed-seeds loaded (%d ids, sha256=%s)",
+            computed_count,
+            computed_sha[:12],
+        )
+        # Enforce seed_set ⊆ computed_seeds when both are supplied.
+        if seed_set is not None:
+            missing = [sid for sid in seed_set if sid not in computed_bitset]
+            if missing:
+                raise ValueError(
+                    "build_from_tsv_shards: --seed-list contains "
+                    f"{len(missing)} id(s) absent from --computed-seeds "
+                    f"(first missing: {missing[0]}). The seed-list filter "
+                    "must be a subset of the declared computed-seeds universe."
+                )
 
     # Compute source fingerprint from shard files.
     shard_paths = sorted(
@@ -169,7 +211,15 @@ def build_from_tsv_shards(
         mapper_version_at_build=mapper_version_at_build,
     )
 
-    with PlainWriter(out_path, tmp_dir=tmp_dir, meta_dict=meta) as writer:
+    with PlainWriter(
+        out_path,
+        tmp_dir=tmp_dir,
+        meta_dict=meta,
+        computed_seeds_bitset=computed_bitset,
+        computed_seeds_source=computed_source,
+        computed_seeds_sha256=computed_sha,
+        computed_seeds_count=computed_count,
+    ) as writer:
         for seed_id, row in stream_tsv_shards(
             shards_dir, eggnog_db_path=eggnog_db, seed_set=seed_set
         ):
@@ -186,6 +236,7 @@ def build_from_sidecar(
     obo: str,
     db_version: str,
     tmp_dir: str,
+    computed_seeds: Optional[Path] = None,
     mapper_version_at_build: Optional[str] = None,
 ) -> None:
     """Build an annotation cache from the website sidecar DB.
@@ -193,6 +244,9 @@ def build_from_sidecar(
     Opens ``sidecar_path`` read-only (``mode=ro&immutable=1``), streams
     all rows ordered by ``id ASC``, and writes a plain-SQLite cache to
     ``out_path``.
+
+    When ``computed_seeds`` is provided the writer enables the schema-v2
+    short-circuit path (see :func:`build_from_tsv_shards` for details).
 
     Args:
         sidecar_path: Path to ``eggnog-annotations.db`` (website sidecar).
@@ -202,9 +256,13 @@ def build_from_sidecar(
         obo: Path to ``go-basic.obo`` (SHA-256 written to meta).
         db_version: Release tag stamped into ``meta.db_version``.
         tmp_dir: Scratch directory for the temporary writer file.
+        computed_seeds: Optional path to the full computed-seeds universe.
         mapper_version_at_build: emapper version string; defaults to
             ``eggnogmapper.version.__VERSION__``.
     """
+    from eggnogmapper.annotation.annotcache.builder.computed_seeds import (
+        load_computed_seeds,
+    )
     from eggnogmapper.annotation.annotcache.builder.sidecar_source import stream_sidecar
     from eggnogmapper.annotation.annotcache.builder.writer import PlainWriter
     from eggnogmapper.annotation.annotcache.identity import file_sha256, fingerprint_db
@@ -212,6 +270,25 @@ def build_from_sidecar(
     if mapper_version_at_build is None:
         from eggnogmapper.version import __VERSION__
         mapper_version_at_build = __VERSION__
+
+    computed_bitset = None
+    computed_sha = None
+    computed_count = None
+    computed_source = None
+    if computed_seeds is not None:
+        _logger.info(
+            "build_from_sidecar: streaming --computed-seeds from %s …",
+            computed_seeds,
+        )
+        computed_bitset, computed_sha, computed_count = load_computed_seeds(
+            computed_seeds
+        )
+        computed_source = computed_seeds.name
+        _logger.info(
+            "build_from_sidecar: --computed-seeds loaded (%d ids, sha256=%s)",
+            computed_count,
+            computed_sha[:12],
+        )
 
     _logger.info(
         "build_from_sidecar: computing sidecar SHA-256 for %s…", sidecar_path
@@ -231,7 +308,15 @@ def build_from_sidecar(
         mapper_version_at_build=mapper_version_at_build,
     )
 
-    with PlainWriter(out_path, tmp_dir=tmp_dir, meta_dict=meta) as writer:
+    with PlainWriter(
+        out_path,
+        tmp_dir=tmp_dir,
+        meta_dict=meta,
+        computed_seeds_bitset=computed_bitset,
+        computed_seeds_source=computed_source,
+        computed_seeds_sha256=computed_sha,
+        computed_seeds_count=computed_count,
+    ) as writer:
         for seed_id, row in stream_sidecar(sidecar_path):
             writer.add_row(seed_id, row.as_tuple())
 
@@ -311,12 +396,17 @@ def _make_parser() -> argparse.ArgumentParser:
         help="Overwrite --out if it already exists. Without this flag, exit non-zero.",
     )
     _common.add_argument(
-        "--out-format",
-        choices=["plain", "compact"],
-        default="plain",
+        "--computed-seeds",
+        default=None,
+        metavar="PATH",
         help=(
-            "Output format. 'plain' = default plain SQLite. "
-            "'compact' = stub (NotImplementedError) reserved for future use."
+            "Path to the computed-seeds list (one decimal seed id per line; "
+            "blank lines ignored). When present, every emitted row's seed id "
+            "MUST be in this list; ids listed but never emitted are stored as "
+            "COMPUTED_NO_ANNOTATION. At runtime the cache reader exposes the "
+            "three states ANNOTATED / COMPUTED_NO_ANNOTATION / UNKNOWN. "
+            "When combined with --seed-list (build-tsv only) the seed-list "
+            "filter must be a subset of this universe."
         ),
     )
 
@@ -397,13 +487,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         return 1
 
-    # Validate --out-format: compact is a stub.
-    if args.out_format == "compact":
-        _logger.error(
-            "--out-format compact is not implemented in v3.0.1. "
-            "Use --out-format plain (default)."
-        )
-        return 1
+    # Validate --computed-seeds (shared across both subcommands).
+    computed_seeds_arg: Optional[Path] = None
+    raw_computed = getattr(args, "computed_seeds", None)
+    if raw_computed is not None:
+        computed_seeds_arg = Path(raw_computed)
+        if not computed_seeds_arg.is_file():
+            parser.error(
+                f"--computed-seeds: file not found: {computed_seeds_arg!r}"
+            )
 
     try:
         if args.subcommand == "build-tsv":
@@ -419,6 +511,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 db_version=args.db_version,
                 tmp_dir=args.tmp,
                 seed_list=getattr(args, "seed_list", None),
+                computed_seeds=computed_seeds_arg,
                 mapper_version_at_build=args.mapper_version_at_build,
             )
 
@@ -435,6 +528,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 obo=args.obo,
                 db_version=args.db_version,
                 tmp_dir=args.tmp,
+                computed_seeds=computed_seeds_arg,
                 mapper_version_at_build=args.mapper_version_at_build,
             )
 

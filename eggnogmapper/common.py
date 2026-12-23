@@ -213,9 +213,8 @@ def get_version():
     return version
 
 def get_db_version():
-    from .annotation.db_sqlite import get_fresh_eggnog_db
-    eggnog_db = get_fresh_eggnog_db()
-    return eggnog_db.get_db_version()
+    from .annotation.db_sqlite import get_db_version_standalone
+    return get_db_version_standalone()
 
 def get_diamond_version():
     dmnd_version = None

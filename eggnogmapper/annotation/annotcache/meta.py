@@ -31,6 +31,7 @@ from typing import Optional
 from eggnogmapper.annotation.annotcache.version import (
     ANNOT_CACHE_LOGIC_VERSION,
     ANNOT_CACHE_SCHEMA_VERSION,
+    READABLE_SCHEMA_VERSIONS,
 )
 
 # ---------------------------------------------------------------------------
@@ -124,6 +125,28 @@ class CacheMeta:
         go_namespace_split: Whether the GO per-namespace cascade was active.
         row_count: Number of seeds covered by the cache.
         mapper_version_at_build: emapper version string at build time.
+        list_used: Schema-v2 flag.  ``True`` iff the cache was built with
+            ``--computed-seeds`` (the reader may trust ``cache_no_annot``
+            for ``COMPUTED_NO_ANNOTATION`` detection).  Always ``False`` on
+            v1 caches and on v2 caches built without the flag.
+        list_sha256: Schema-v2 SHA-256 (64-char hex) of the exact bytes of
+            the ``--computed-seeds`` file at build time.  ``None`` when
+            ``list_used`` is ``False``.
+        list_count: Schema-v2 number of distinct seed ids declared in the
+            ``--computed-seeds`` file.  ``None`` when ``list_used`` is
+            ``False``.
+        list_source: Schema-v2 basename of the ``--computed-seeds`` file
+            (never the full path — avoids leaking builder filesystem
+            layout).  ``None`` when ``list_used`` is ``False``.
+        rows_with_annotation: Schema-v2 number of rows actually written to
+            the ``cache`` table (equivalently, the number of ANNOTATED
+            seeds).  ``None`` on v1 caches.
+        computed_no_annotation: Schema-v2 number of rows written to the
+            ``cache_no_annot`` table (equivalently, the number of
+            COMPUTED_NO_ANNOTATION seeds).  ``None`` on v1 caches.
+        computed_total: Schema-v2 ``rows_with_annotation +
+            computed_no_annotation`` invariant total.  Equals ``list_count``
+            when ``list_used`` is ``True``.  ``None`` on v1 caches.
     """
 
     schema_version: str
@@ -140,6 +163,16 @@ class CacheMeta:
     go_namespace_split: bool
     row_count: int
     mapper_version_at_build: str
+
+    # Schema v2 additions.  All optional at read time so a v1 cache loads
+    # with sensible defaults (list_used=False, everything else None).
+    list_used: bool = False
+    list_sha256: Optional[str] = None
+    list_count: Optional[int] = None
+    list_source: Optional[str] = None
+    rows_with_annotation: Optional[int] = None
+    computed_no_annotation: Optional[int] = None
+    computed_total: Optional[int] = None
 
 
 # ---------------------------------------------------------------------------
@@ -174,9 +207,33 @@ def load_meta(conn: sqlite3.Connection) -> CacheMeta:
             f"meta key {key!r}: expected 'true' or 'false', got {raw!r}"
         )
 
+    def _opt_bool(key: str, default: bool) -> bool:
+        raw = kv.get(key)
+        if raw is None:
+            return default
+        if raw == "true":
+            return True
+        if raw == "false":
+            return False
+        raise ValueError(
+            f"meta key {key!r}: expected 'true' or 'false', got {raw!r}"
+        )
+
     def _opt_str(key: str) -> Optional[str]:
         raw = kv[key]
         return raw if raw else None
+
+    def _opt_kv_str(key: str) -> Optional[str]:
+        """Tolerant optional string: missing key → None, empty string → None."""
+        raw = kv.get(key)
+        return raw if raw else None
+
+    def _opt_kv_int(key: str) -> Optional[int]:
+        """Tolerant optional int: missing or empty → None, else int()."""
+        raw = kv.get(key)
+        if raw is None or raw == "":
+            return None
+        return int(raw)
 
     return CacheMeta(
         schema_version=kv["schema_version"],
@@ -193,6 +250,14 @@ def load_meta(conn: sqlite3.Connection) -> CacheMeta:
         go_namespace_split=_bool("go_namespace_split"),
         row_count=int(kv["row_count"]),
         mapper_version_at_build=kv["mapper_version_at_build"],
+        # Schema v2 fields — all tolerant of absence so v1 caches load.
+        list_used=_opt_bool("list_used", default=False),
+        list_sha256=_opt_kv_str("list_sha256"),
+        list_count=_opt_kv_int("list_count"),
+        list_source=_opt_kv_str("list_source"),
+        rows_with_annotation=_opt_kv_int("rows_with_annotation"),
+        computed_no_annotation=_opt_kv_int("computed_no_annotation"),
+        computed_total=_opt_kv_int("computed_total"),
     )
 
 
@@ -221,8 +286,10 @@ def _evaluate_gate(meta: CacheMeta, runtime: GateInputs) -> CacheGateResult:
     def _fail(reason: str) -> CacheGateResult:
         return CacheGateResult(usable=False, reason=reason)
 
-    # 1. Schema version — must match the compiled-in constant.
-    if meta.schema_version != ANNOT_CACHE_SCHEMA_VERSION:
+    # 1. Schema version — must be readable by this build.  The reader-side
+    # compatibility set is a superset of the write-side constant, so older
+    # schema versions still open when the current code can safely degrade.
+    if meta.schema_version not in READABLE_SCHEMA_VERSIONS:
         return _fail(REASON_SCHEMA_VERSION)
 
     # 2. Logic version — must match the compiled-in constant.

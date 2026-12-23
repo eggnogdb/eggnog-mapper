@@ -1,8 +1,7 @@
 """Unit tests for the TSV-shard source adapter and PlainWriter round-trip.
 
 Creates a 3-row toy TSV shard in memory, builds a plain-SQLite cache via
-``PlainWriter``, opens the cache via ``AnnotCache.open`` (Coder A's reader),
-and verifies:
+``PlainWriter``, opens the cache via ``AnnotCache.open``, and verifies:
 
   1. The meta table contains all mandatory keys with correct values.
   2. The cache contains exactly 3 rows with the expected seed_ids.
@@ -29,6 +28,8 @@ from typing import Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from eggnogmapper.annotation.annotcache.reader import AnnotCache
 
 
 # ---------------------------------------------------------------------------
@@ -245,32 +246,21 @@ class TestCacheRowContent:
 
 
 class TestAnnotCacheReaderIntegration:
-    """Round-trip test via Coder A's AnnotCache reader.
+    """Round-trip tests via the AnnotCache reader.
 
-    These tests import from eggnogmapper.annotation.annotcache.reader and
-    eggnogmapper.annotation.annotcache.meta — modules delivered by Coder A.
-    They will fail if Coder A's code is not yet present, which is expected
-    during parallel development.  Run after both coders deliver.
+    These tests exercise the PlainWriter end-to-end and verify round-trip
+    reads via AnnotCache.  They cover column-order correctness and the
+    NULL→"-" re-expansion the reader performs.
     """
 
     def test_annot_cache_open(self, toy_cache_path: Path) -> None:
         """AnnotCache.open() must return a valid cache object."""
-        try:
-            from eggnogmapper.annotation.annotcache.reader import AnnotCache
-        except ImportError as exc:
-            pytest.skip(f"Coder A reader not yet delivered: {exc}")
-
         cache = AnnotCache.open(str(toy_cache_path))
         assert cache is not None, "AnnotCache.open returned None for a valid cache"
         cache.close()
 
     def test_lookup_seed_100(self, toy_cache_path: Path) -> None:
         """Lookup of seed_id=100 must return the correct CachedRow."""
-        try:
-            from eggnogmapper.annotation.annotcache.reader import AnnotCache
-        except ImportError as exc:
-            pytest.skip(f"Coder A reader not yet delivered: {exc}")
-
         with AnnotCache.open(str(toy_cache_path)) as cache:
             assert cache is not None
             row = cache.lookup(100)
@@ -282,11 +272,6 @@ class TestAnnotCacheReaderIntegration:
 
     def test_lookup_absent_seed(self, toy_cache_path: Path) -> None:
         """Lookup of an uncovered seed_id must return None."""
-        try:
-            from eggnogmapper.annotation.annotcache.reader import AnnotCache
-        except ImportError as exc:
-            pytest.skip(f"Coder A reader not yet delivered: {exc}")
-
         with AnnotCache.open(str(toy_cache_path)) as cache:
             assert cache is not None
             row = cache.lookup(99999)

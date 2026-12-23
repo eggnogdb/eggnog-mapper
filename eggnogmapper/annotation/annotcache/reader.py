@@ -25,7 +25,8 @@ import logging
 import sqlite3
 from dataclasses import dataclass
 from itertools import islice
-from typing import Callable, Iterable, Iterator, Mapping, Optional
+from typing import Callable, Iterable, Iterator, Literal, Mapping, Optional
+from urllib.parse import quote
 
 from eggnogmapper.annotation.annotcache.meta import (
     CacheGateResult,
@@ -80,9 +81,33 @@ _SELECT_BULK_TPL: str = (
     + " FROM cache WHERE seed_id IN ({placeholders})"
 )
 
+# Schema-v2 ``cache_no_annot`` lookups.
+_SELECT_NO_ANNOT_ONE: str = (
+    "SELECT 1 FROM cache_no_annot WHERE seed_id = ?"
+)
+_SELECT_NO_ANNOT_BULK_TPL: str = (
+    "SELECT seed_id FROM cache_no_annot WHERE seed_id IN ({placeholders})"
+)
+
 # SQLite default SQLITE_MAX_VARIABLE_NUMBER is 999 (or higher in some builds).
 # Use 900 to stay comfortably below the default.
 _BULK_CHUNK: int = 900
+
+
+# Three-state reader verdict for a single seed.
+#
+# * ANNOTATED               — row present in the ``cache`` table.
+# * COMPUTED_NO_ANNOTATION  — seed present in ``cache_no_annot`` (v2 cache
+#                              built with ``--computed-seeds``).  The engine
+#                              was run on this seed and produced no
+#                              annotation; dispatcher short-circuits to
+#                              ``NO_DONOR_ORTHOLOGS``.
+# * UNKNOWN                 — seed in neither table.  On a v2-with-list
+#                              cache this means the seed is outside the
+#                              declared universe (diamond returned an id
+#                              that was not in ``--computed-seeds``).  On a
+#                              v1 cache every miss is UNKNOWN.
+SeedStatus = Literal["ANNOTATED", "COMPUTED_NO_ANNOTATION", "UNKNOWN"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,17 +234,31 @@ class AnnotCache:
                 row = cache.lookup(12345)
     """
 
-    def __init__(self, path: str, conn: sqlite3.Connection, meta: CacheMeta) -> None:
+    def __init__(
+        self,
+        path: str,
+        conn: sqlite3.Connection,
+        meta: CacheMeta,
+        *,
+        has_no_annot_table: bool = False,
+    ) -> None:
         """Direct constructor.  Prefer ``AnnotCache.open`` for safe init.
 
         Args:
             path: Absolute path to the cache file.
             conn: Open read-only SQLite connection (already has pragmas set).
             meta: Loaded and type-converted meta table.
+            has_no_annot_table: ``True`` when the opened cache file carries
+                the schema-v2 ``cache_no_annot`` table.  The flag is kept
+                independent of ``meta.list_used`` so a v2-built-without-
+                computed-seeds cache (table present but empty) is handled
+                the same as a populated v2 cache: the extra IN-clause
+                query is cheap and returns an empty set.
         """
         self._path = path
         self._conn = conn
         self._meta = meta
+        self._has_no_annot_table = has_no_annot_table
         # Bounded LRU (FIFO insertion-order eviction) for hot single-seed lookups.
         self._lru: dict[int, CachedRow] = {}
 
@@ -237,12 +276,20 @@ class AnnotCache:
         Returns:
             ``AnnotCache`` instance, or ``None`` if the file cannot be used.
         """
-        uri = f"file:{path}?mode=ro&immutable=1"
+        uri = f"file:{quote(str(path))}?mode=ro&immutable=1"
         try:
             conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
             apply_read_pragmas(conn)
             meta = load_meta(conn)
-            return cls(path, conn, meta)
+            # Probe once at open: schema-v2 caches carry ``cache_no_annot``.
+            # Keeping the flag open-time-cached avoids an sqlite_master hit
+            # on every bulk lookup.
+            probe = conn.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type='table' AND name='cache_no_annot'"
+            ).fetchone()
+            has_no_annot_table = probe is not None
+            return cls(path, conn, meta, has_no_annot_table=has_no_annot_table)
         except FileNotFoundError:
             logger.warning(
                 "\033[33m[annotcache] cache file not found: %s\033[0m", path
@@ -363,6 +410,83 @@ class AnnotCache:
                 self._lru[cached.seed_id] = cached
 
         return result
+
+    def seed_status(self, seed_id: int) -> SeedStatus:
+        """Return the three-state verdict for a single seed id.
+
+        Order of checks (cheapest first):
+
+        1. ``lookup(seed_id)`` — LRU-first; a hit is ``ANNOTATED``.
+        2. When the cache carries ``cache_no_annot`` (schema v2), one
+           point-lookup; a hit is ``COMPUTED_NO_ANNOTATION``.
+        3. Otherwise ``UNKNOWN``.
+
+        Args:
+            seed_id: Integer protein ID.
+
+        Returns:
+            One of ``"ANNOTATED"``, ``"COMPUTED_NO_ANNOTATION"``,
+            ``"UNKNOWN"``.
+        """
+        if self.lookup(seed_id) is not None:
+            return "ANNOTATED"
+        if self._has_no_annot_table:
+            row = self._conn.execute(_SELECT_NO_ANNOT_ONE, (seed_id,)).fetchone()
+            if row is not None:
+                return "COMPUTED_NO_ANNOTATION"
+        return "UNKNOWN"
+
+    def lookup_bulk_tri(
+        self, seed_ids: Iterable[int]
+    ) -> tuple[dict[int, "CachedRow"], frozenset[int]]:
+        """Three-way bulk lookup for a batch of seed ids.
+
+        One SQL round-trip into ``cache`` (via ``lookup_bulk``) plus, on
+        schema-v2 caches, one or more IN-chunked round-trips into
+        ``cache_no_annot`` for the ids that missed the first table.
+
+        Semantics by cache version:
+          * **v1 cache** (no ``cache_no_annot`` table): the returned
+            ``no_annot_ids`` frozenset is always empty.  Callers that use
+            this API on a v1 cache behave identically to ``lookup_bulk``.
+          * **v2 cache, list_used=False**: the ``cache_no_annot`` table
+            exists but is empty, so the IN query returns zero rows and
+            the frozenset is empty.  The extra round-trip cost is one
+            SELECT per chunk and is bounded by the size of ``seed_ids``.
+          * **v2 cache, list_used=True**: the frozenset contains exactly
+            the input ids that were in ``cache_no_annot``.
+
+        Returns:
+            ``(hit_rows, no_annot_ids)``.  The two structures are disjoint
+            by construction.  Any id in ``seed_ids`` present in neither
+            structure is ``UNKNOWN`` from the caller's perspective.
+
+        Args:
+            seed_ids: Iterable of integer protein IDs.
+        """
+        ids = list(seed_ids)
+        if not ids:
+            return {}, frozenset()
+
+        hit_rows = self.lookup_bulk(ids)
+
+        if not self._has_no_annot_table:
+            return hit_rows, frozenset()
+
+        # Only query cache_no_annot for ids that missed the cache table.
+        missed = [sid for sid in ids if sid not in hit_rows]
+        if not missed:
+            return hit_rows, frozenset()
+
+        no_annot: set[int] = set()
+        for chunk_start in range(0, len(missed), _BULK_CHUNK):
+            chunk = missed[chunk_start : chunk_start + _BULK_CHUNK]
+            sql = _SELECT_NO_ANNOT_BULK_TPL.format(
+                placeholders=",".join("?" * len(chunk))
+            )
+            for row in self._conn.execute(sql, chunk):
+                no_annot.add(int(row[0]))
+        return hit_rows, frozenset(no_annot)
 
     def _evict_if_full(self) -> None:
         """Evict the oldest half of the LRU dict when at capacity.

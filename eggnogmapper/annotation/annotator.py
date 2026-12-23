@@ -179,9 +179,9 @@ class Annotator:
             Any unexpected exception is caught broadly; the cache is disabled
             for the run and the engine-only fallback is used transparently.
         """
-        # FIX (orchestrator fix-pass, Bug 1): cache-open + gate-evaluation
-        # extracted from _annotate_batched so provenance is set before
-        # _applied_filters() is captured by output.output_annotations().
+        # Cache-open and gate-evaluation are extracted from _annotate_batched
+        # so provenance is set before _applied_filters() is captured by
+        # output.output_annotations().
 
         # Safe defaults — always overwritten below.
         self._annot_cache_available: bool = False
@@ -263,9 +263,6 @@ class Annotator:
             self._annotation_cache_provenance = provenance
             self._annot_cache_handle = cache
             self._annot_cache_gate = gate
-            print(
-                colorify(f"annotation cache: {provenance}", "lblue"), file=sys.stderr
-            )
 
         except Exception as _prep_err:
             print(
@@ -474,9 +471,9 @@ class Annotator:
                 "EGGNOG_GO_OBO. Mode recorded as go_namespace_split=False in the "
                 "output header.", "red"), file=sys.stderr)
         eggnog_db = get_eggnog_db()
-        # FIX (orchestrator fix-pass, Bug 1): evaluate cache gate eagerly here
-        # so self._annotation_cache_provenance is set before annotate() calls
-        # self._applied_filters() to wire the output header.
+        # Evaluate cache gate eagerly here so self._annotation_cache_provenance
+        # is set before annotate() calls self._applied_filters() to wire the
+        # output header.
         self._prepare_annotation_cache(eggnog_db)
         return self._annotate_batched(hits_gen_func, annots_parser, eggnog_db)
 
@@ -513,10 +510,10 @@ class Annotator:
         # ------------------------------------------------------------------ #
         # Dispatch: cache-aware path or engine-only fallback                  #
         # ------------------------------------------------------------------ #
-        # FIX (orchestrator fix-pass, Bug 1): cache + gate are now set
-        # eagerly by _prepare_annotation_cache() (called from _annotate()
-        # before _applied_filters() is read), so the output header reflects
-        # the real gate decision rather than the "not_evaluated" default.
+        # Cache + gate are now set eagerly by _prepare_annotation_cache()
+        # (called from _annotate() before _applied_filters() is read), so
+        # the output header reflects the real gate decision rather than
+        # the "not_evaluated" default.
         _annotcache_available: bool = getattr(self, "_annot_cache_available", False)
         cache = getattr(self, "_annot_cache_handle", None)
         gate = getattr(self, "_annot_cache_gate", None)
@@ -542,131 +539,10 @@ class Annotator:
                 if cache is not None:
                     cache.close()
         else:
-            # Annotcache package not available: run the original engine-only
-            # loop directly (copy of the pre-cache dispatch logic).
-            from .batch_annotate import annotate_batch
-
-            n_workers = max(int(getattr(self, "cpu", 1) or 1), 1)
-            pool = None
-            _orig_sigterm = _orig_sigint = None
-
-            if n_workers > 1:
-                import multiprocessing
-                import signal as _signal
-                from eggnogmapper.annotator.e7.annotate import (
-                    _register_worker_engine,
-                    _worker_init_after_fork,
-                )
-
-                engine = _get_engine(
-                    eggnog_db, ceiling_resolver, self.donor_pool, self.lazy_cascade
-                )
-                _register_worker_engine(engine)
-                ctx = multiprocessing.get_context("fork")
-                pool = ctx.Pool(n_workers, initializer=_worker_init_after_fork)
-                print(
-                    colorify(f"Annotation pool: {n_workers} workers (fork)", "lblue"),
-                    file=sys.stderr,
-                )
-
-                def _pool_signal_handler(signum, frame, _pool=pool):
-                    try:
-                        if _orig_sigterm is not None:
-                            _signal.signal(_signal.SIGTERM, _orig_sigterm)
-                        if _orig_sigint is not None:
-                            _signal.signal(_signal.SIGINT, _orig_sigint)
-                        _pool.terminate()
-                    except Exception:
-                        pass
-                    import os as _os
-                    _os.kill(_os.getpid(), signum)
-
-                try:
-                    _orig_sigterm = _signal.signal(_signal.SIGTERM, _pool_signal_handler)
-                    _orig_sigint = _signal.signal(_signal.SIGINT, _pool_signal_handler)
-                except (ValueError, OSError):
-                    pass
-
-            sub_batch_size = self.annot_batch_size
-            target = max(1000, n_workers * sub_batch_size * 2)
-            batch = []
-
-            def _dispatch(b):
-                return annotate_batch(
-                    b,
-                    eggnog_db,
-                    annot=self.annot,
-                    target_orthologs=self.target_orthologs,
-                    target_taxa=self.target_taxa,
-                    excluded_taxa=self.excluded_taxa,
-                    seed_ortholog_score=self.annot_score,
-                    seed_ortholog_evalue=self.annot_evalue,
-                    ceiling_resolver=ceiling_resolver,
-                    donor_pool=self.donor_pool,
-                    lazy_cascade=self.lazy_cascade,
-                    pool=pool,
-                    dropped_writer=self._dropped_writer,
-                    sub_batch_size=sub_batch_size,
-                )
-
-            try:
-                distinct = 0
-                last_seed = None
-                line_cap = target * 20
-                for args_tuple in self.iter_hit_lines(hits_gen_func, annots_parser):
-                    if args_tuple[-1] is not None:
-                        yield ((args_tuple[0], args_tuple[-1]), True)
-                        continue
-                    seed = args_tuple[0][1]
-                    if seed != last_seed:
-                        if distinct >= target or len(batch) >= line_cap:
-                            yield from _dispatch(batch)
-                            batch = []
-                            distinct = 0
-                        distinct += 1
-                        last_seed = seed
-                    batch.append(args_tuple)
-
-                if batch:
-                    yield from _dispatch(batch)
-
-            except EmapperException:
-                raise
-            except Exception as e:
-                import traceback
-
-                traceback.print_exc()
-                raise EmapperException(f"Error: batch annotation failed. " + str(e))
-            finally:
-                import signal as _sig
-                import threading as _thr
-
-                for _snum, _orig in (
-                    (_sig.SIGTERM, _orig_sigterm),
-                    (_sig.SIGINT, _orig_sigint),
-                ):
-                    if _orig is not None:
-                        try:
-                            _sig.signal(_snum, _orig)
-                        except (ValueError, OSError):
-                            pass
-
-                if pool is not None:
-                    pool.close()
-                    _t = _thr.Thread(target=pool.join, daemon=True)
-                    _t.start()
-                    _t.join(timeout=120)
-                    if _t.is_alive():
-                        print(
-                            colorify(
-                                "WARNING: annotation workers did not exit within"
-                                " 120 s; force-terminating.",
-                                "red",
-                            ),
-                            file=sys.stderr,
-                        )
-                        pool.terminate()
-                        pool.join()
+            raise EmapperException(
+                "annotcache package unavailable - engine-only fallback has been "
+                "removed in v3. This should never occur in a correct installation."
+            )
 
         return
 

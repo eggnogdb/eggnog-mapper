@@ -22,18 +22,7 @@ Order preservation:
 Applied-filters provenance:
     The dispatcher logs one yellow/blue status line.  Injecting the
     ``"annotation_cache"`` key into ``Annotator._applied_filters()`` is
-    **Coder C's responsibility** (the method returns a new dict each call;
-    the injection point must be wired in ``annotator.py``).
-
-Assumptions for Coder C:
-    - ``batch_annotate.annotate_batch_engine_only(valid_hits, ...)`` does not
-      yet exist.  The dispatcher falls back to calling the existing
-      ``batch_annotate.annotate_batch(batch, ...)`` with the original
-      args_tuples, which re-validates them (idempotent, correct).
-    - ``batch_annotate._validate_hits`` does not yet exist.  Validation is
-      implemented locally using ``batch_annotate.filter_out``.
-    When Coder C exposes these helpers the dispatcher can be updated to call
-    them directly, eliminating the double-validation on the fallback path.
+    wired in ``annotator.py``.
 """
 
 import logging
@@ -41,12 +30,13 @@ import sys
 from typing import TYPE_CHECKING, Callable, Iterator, Optional
 
 from eggnogmapper.annotation.annotcache.meta import CacheGateResult
+from eggnogmapper.emapperException import EmapperException
 from eggnogmapper.annotation.annotcache.reader import (
     AnnotCache,
     CachedRow,
     _build_annotation_tuple,
 )
-from eggnogmapper.annotation.batch_annotate import filter_out
+from eggnogmapper.annotation.batch_annotate import NO_DONOR_ORTHOLOGS, filter_out
 from eggnogmapper.utils import colorify
 
 if TYPE_CHECKING:
@@ -105,6 +95,8 @@ class _LazyEngine:
 
         ann = self._annotator
         n_workers = max(int(getattr(ann, "cpu", 1) or 1), 1)
+        # Populate taxid array before any engine use; also pre-fork for COW sharing when a pool is created.
+        self._eggnog_db.load_taxids()
         if n_workers > 1:
             import multiprocessing
             import signal as _signal
@@ -341,7 +333,7 @@ def dispatch_batched(
     Applied-filters provenance:
         A single INFO/WARNING line is logged here.  Injecting
         ``"annotation_cache"`` into ``Annotator._applied_filters()`` is
-        wired by Coder C in ``annotator.py``.
+        wired in ``annotator.py``.
 
     Args:
         annotator: The ``Annotator`` instance for this run.
@@ -357,11 +349,23 @@ def dispatch_batched(
         ``((hit, annotation_or_None), False)`` or ``((hit, annotation), True)``
         pairs in ``iter_hit_lines`` order.
     """
-    from eggnogmapper.emapperException import EmapperException
-
     # Emit one user-visible status line to stderr (colorified as the codebase convention).
     if cache is not None and gate.usable:
         print(colorify("annotation cache: used", "green"), file=sys.stderr)
+        # Secondary line: the computed-seeds short-circuit is active.  Only
+        # emitted when the cache carries a populated no-annot table — v1
+        # caches and v2-list_used-false caches degrade silently.
+        if getattr(cache.meta, "list_used", False):
+            list_count = getattr(cache.meta, "list_count", None)
+            if list_count is not None:
+                print(
+                    colorify(
+                        f"annotation cache: computed-seeds list active "
+                        f"({list_count} ids)",
+                        "lblue",
+                    ),
+                    file=sys.stderr,
+                )
     else:
         reason = gate.reason
         print(
@@ -380,10 +384,9 @@ def dispatch_batched(
     target: int = max(1000, n_workers * sub_batch_size * 2)
     line_cap: int = target * 20
 
-    # FIX (orchestrator fix-pass, Bug 2): accept ceiling_resolver from the
-    # caller (Annotator._annotate_batched builds it once per run); build
-    # internally only when not provided, so dispatcher unit tests can omit
-    # the annotator without TypeError.
+    # Accept ceiling_resolver from the caller (Annotator._annotate_batched builds it
+    # once per run); build internally only when not provided, so dispatcher unit
+    # tests can omit the annotator without TypeError.
     if ceiling_resolver is None:
         from eggnogmapper.annotator.e7.ceiling import TaxScopeCeilingResolver
         from eggnogmapper.annotation.batch_annotate import get_lineage_cache
@@ -499,7 +502,7 @@ def _flush_batch(
         # We use the slot temporarily to hold the parsed tuple.
         results[pos] = (pos, seed_id, query_name, evalue, score, hit, args_tuple)
 
-    # --- Bulk cache lookup ---
+    # --- Bulk cache lookup (three-way split) ---
     if cache is not None:
         # Collect seeds that need lookup.
         lookup_seed_ids: list[int] = []
@@ -514,33 +517,60 @@ def _flush_batch(
                 parsed_positions.append(pos)
 
         cached_rows: dict[int, CachedRow] = {}
+        no_annot_ids: frozenset[int] = frozenset()
         if lookup_seed_ids:
-            cached_rows = cache.lookup_bulk(lookup_seed_ids)
+            cached_rows, no_annot_ids = cache.lookup_bulk_tri(lookup_seed_ids)
 
         for pos in parsed_positions:
             slot = results[pos]
             _, seed_id, query_name, evalue, score, hit, args_tuple = slot
 
-            if seed_id not in cached_rows:
-                # Cache miss — engine fallback; engine emits the authoritative
-                # drop (reason "no_donor_orthologs") for seeds it would drop.
-                fallback_positions.append(pos)
-                fallback_batch.append(args_tuple)
-                results[pos] = None  # will be filled by engine
-            else:
+            if seed_id in cached_rows:
+                # ANNOTATED — reconstruct annotation tuple from cached row.
                 row = cached_rows[seed_id]
                 annotation = _build_annotation_tuple(
                     query_name, seed_id, evalue, score, row
                 )
                 results[pos] = ((hit, annotation), False)
+            elif seed_id in no_annot_ids:
+                # COMPUTED_NO_ANNOTATION — short-circuit; no engine needed.
+                # Emit the authoritative drop reason without running the
+                # pool. This is the critical path that lets a fully-covered
+                # workload skip engine init entirely.
+                if dropped_writer is not None:
+                    dropped_writer(
+                        query_name,
+                        NO_DONOR_ORTHOLOGS,
+                        str(seed_id),
+                        evalue,
+                        score,
+                    )
+                results[pos] = ((hit, None), False)
+            else:
+                # UNKNOWN — engine fallback.  For v1 caches this is every
+                # miss; for v2 caches this is only seeds outside the
+                # declared computed-seeds universe (e.g. diamond ids above
+                # the list ceiling).
+                fallback_positions.append(pos)
+                fallback_batch.append(args_tuple)
+                results[pos] = None  # will be filled by engine
 
     # --- Engine fallback for misses ---
     if fallback_batch:
         engine_results = list(engine_lazy.engine_only_annotate(fallback_batch))
+        if len(engine_results) != len(fallback_positions):
+            raise EmapperException(
+                f"dispatcher: engine returned {len(engine_results)} results for "
+                f"{len(fallback_positions)} fallback seeds - length mismatch"
+            )
         for fb_pos, engine_result in zip(fallback_positions, engine_results):
             results[fb_pos] = engine_result
 
     # --- Emit in input order ---
-    for result in results:
-        if result is not None:
-            yield result  # type: ignore[misc]
+    for pos, result in enumerate(results):
+        if result is None:
+            raise EmapperException(
+                f"dispatcher: result slot {pos} is still None after engine "
+                "fallback - internal ordering error"
+            )
+        yield result  # type: ignore[misc]

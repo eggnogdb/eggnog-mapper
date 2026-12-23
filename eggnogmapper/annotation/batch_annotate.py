@@ -25,6 +25,13 @@ logger = logging.getLogger(__name__)
 from . import output as output_mod
 
 
+# Dropped-hit reason stamped when the engine (or its cache short-circuit)
+# could not produce any annotation for a seed that otherwise passed
+# e-value/score filters. Shared with the annotcache dispatcher so the
+# literal lives in exactly one place.
+NO_DONOR_ORTHOLOGS: str = "no_donor_orthologs"
+
+
 # Relative locations (under the resolved --data_dir) where go-basic.obo is
 # looked up, in order. The flat location matches "shipped next to the DB
 # files"; the source-subtree matches the builder/dev layout.
@@ -437,7 +444,7 @@ def annotate_batch_engine_only(
                 # filtered the cascade empty, or a seed with no events.
                 dropped_writer(
                     query_name,
-                    "no_donor_orthologs",
+                    NO_DONOR_ORTHOLOGS,
                     str(seed_id),
                     evalue,
                     score,
@@ -483,85 +490,3 @@ def annotate_batch_engine_only(
         yield ((hit, annotation), False)
 
 
-def start_engine_pool(
-    annotator,
-    eggnog_db,
-    ceiling_resolver: TaxScopeCeilingResolver,
-) -> "tuple":
-    """Create the fork multiprocessing pool and register signal forwarders.
-
-    Constructs the AnnotationEngine singleton, forks a process pool (when
-    ``annotator.cpu > 1``), and installs SIGTERM/SIGINT forwarding handlers
-    so the pool shuts down promptly on scheduler kills.
-
-    Returns ``(pool, orig_sigterm, orig_sigint)``.  When ``annotator.cpu``
-    is 1 (or unset), ``pool`` is ``None`` and both signal slots are
-    ``None``.
-
-    Caller is responsible for restoring the signal handlers and calling
-    ``pool.close()`` / ``pool.join()`` in its ``finally`` clause.
-
-    Args:
-        annotator: ``Annotator`` instance; ``cpu``, ``donor_pool``, and
-            ``lazy_cascade`` attributes are read.
-        eggnog_db: Open annotation DB object passed to ``_get_engine``.
-        ceiling_resolver: Pre-built ``TaxScopeCeilingResolver``.
-
-    Returns:
-        ``(pool, orig_sigterm, orig_sigint)`` — the pool object (or
-        ``None``) and the original signal handlers (or ``None``).
-    """
-    import multiprocessing
-    import signal as _signal
-    import sys as _sys
-
-    n_workers = max(int(getattr(annotator, "cpu", 1) or 1), 1)
-
-    if n_workers <= 1:
-        return None, None, None
-
-    from eggnogmapper.annotator.e7.annotate import (
-        _register_worker_engine,
-        _worker_init_after_fork,
-    )
-
-    engine = _get_engine(
-        eggnog_db,
-        ceiling_resolver,
-        annotator.donor_pool,
-        annotator.lazy_cascade,
-    )
-    _register_worker_engine(engine)
-    ctx = multiprocessing.get_context("fork")
-    # Workers are long-lived (no maxtasksperchild) to avoid os.fork()
-    # ENOMEM under memory pressure; cache growth is bounded by
-    # _OG_CACHE_MAX / _LINEAGE_CACHE_MAX in AnnotationEngine.
-    pool = ctx.Pool(n_workers, initializer=_worker_init_after_fork)
-    print(
-        colorify(f"Annotation pool: {n_workers} workers (fork)", "lblue"),
-        file=_sys.stderr,
-    )
-
-    _orig_sigterm = None
-    _orig_sigint = None
-
-    def _pool_signal_handler(signum, frame, _pool=pool):
-        try:
-            if _orig_sigterm is not None:
-                _signal.signal(_signal.SIGTERM, _orig_sigterm)
-            if _orig_sigint is not None:
-                _signal.signal(_signal.SIGINT, _orig_sigint)
-            _pool.terminate()
-        except Exception:
-            pass
-        import os as _os
-        _os.kill(_os.getpid(), signum)
-
-    try:
-        _orig_sigterm = _signal.signal(_signal.SIGTERM, _pool_signal_handler)
-        _orig_sigint = _signal.signal(_signal.SIGINT, _pool_signal_handler)
-    except (ValueError, OSError):
-        # Not in main thread — skip signal forwarding.
-        pass
-
-    return pool, _orig_sigterm, _orig_sigint

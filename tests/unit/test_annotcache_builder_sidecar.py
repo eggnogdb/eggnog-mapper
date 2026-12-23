@@ -4,7 +4,7 @@ Creates a 3-row in-memory SQLite DB that mimics the website sidecar
 schema, serialises it to a tmpfile, then:
 
   1. Runs ``build_from_sidecar`` to produce a plain-SQLite cache.
-  2. Opens the cache via ``AnnotCache.open`` (Coder A's reader).
+  2. Opens the cache via ``AnnotCache.open``.
   3. Verifies that each of the 3 seed_ids can be looked up and that
      the values round-trip correctly.
 
@@ -34,6 +34,8 @@ from pathlib import Path
 from typing import Optional
 
 import pytest
+
+from eggnogmapper.annotation.annotcache.reader import AnnotCache
 
 
 # ---------------------------------------------------------------------------
@@ -303,19 +305,15 @@ class TestSidecarCacheContent:
 
 
 class TestAnnotCacheReaderIntegration:
-    """Round-trip test via Coder A's AnnotCache reader.
+    """Round-trip tests via the AnnotCache reader.
 
-    Skipped when Coder A's reader is not yet present — expected during
-    parallel development.  Run after both coders deliver.
+    These tests exercise the PlainWriter end-to-end and verify round-trip
+    reads via AnnotCache.  They cover column-order correctness, the
+    NULL→"-" re-expansion the reader performs, and bulk-lookup correctness.
     """
 
     def test_lookup_seed_1001(self, sidecar_cache_path: Path) -> None:
         """AnnotCache.lookup(1001) must return a CachedRow with correct values."""
-        try:
-            from eggnogmapper.annotation.annotcache.reader import AnnotCache
-        except ImportError as exc:
-            pytest.skip(f"Coder A reader not yet delivered: {exc}")
-
         with AnnotCache.open(str(sidecar_cache_path)) as cache:
             assert cache is not None
             row = cache.lookup(1001)
@@ -327,11 +325,6 @@ class TestAnnotCacheReaderIntegration:
 
     def test_lookup_null_ec_becomes_dash(self, sidecar_cache_path: Path) -> None:
         """Reader must return '-' for NULL ec (NULL→'-' re-expansion)."""
-        try:
-            from eggnogmapper.annotation.annotcache.reader import AnnotCache
-        except ImportError as exc:
-            pytest.skip(f"Coder A reader not yet delivered: {exc}")
-
         with AnnotCache.open(str(sidecar_cache_path)) as cache:
             assert cache is not None
             row = cache.lookup(2002)
@@ -342,11 +335,6 @@ class TestAnnotCacheReaderIntegration:
 
     def test_lookup_absent_seed(self, sidecar_cache_path: Path) -> None:
         """Lookup of an uncovered seed_id must return None."""
-        try:
-            from eggnogmapper.annotation.annotcache.reader import AnnotCache
-        except ImportError as exc:
-            pytest.skip(f"Coder A reader not yet delivered: {exc}")
-
         with AnnotCache.open(str(sidecar_cache_path)) as cache:
             assert cache is not None
             row = cache.lookup(99999)
@@ -354,11 +342,6 @@ class TestAnnotCacheReaderIntegration:
 
     def test_lookup_bulk(self, sidecar_cache_path: Path) -> None:
         """lookup_bulk must return all 3 expected seeds."""
-        try:
-            from eggnogmapper.annotation.annotcache.reader import AnnotCache
-        except ImportError as exc:
-            pytest.skip(f"Coder A reader not yet delivered: {exc}")
-
         with AnnotCache.open(str(sidecar_cache_path)) as cache:
             assert cache is not None
             result = cache.lookup_bulk(_EXPECTED_IDS)

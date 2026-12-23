@@ -46,6 +46,23 @@ CREATE TABLE IF NOT EXISTS meta (
 ) WITHOUT ROWID
 """.strip()
 
+# Schema v2: the set of seed ids that were in the ``--computed-seeds`` list
+# but for which the engine produced no annotation (outcome-b).  Membership
+# is a per-seed ``COMPUTED_NO_ANNOTATION`` signal; combined with the
+# ``cache`` table it realises a three-way state
+# (ANNOTATED / COMPUTED_NO_ANNOTATION / UNKNOWN) at the reader.
+#
+# WITHOUT ROWID keeps the row overhead to ~one INTEGER per entry; for the
+# production ceiling of ~4 M no-annot seeds the table adds roughly 32 MB to
+# the shipped cache (well under the 100 MB budget).  When the cache was
+# built without ``--computed-seeds`` the table is created empty so readers
+# have a stable schema shape.
+CACHE_NO_ANNOT_DDL: str = """
+CREATE TABLE IF NOT EXISTS cache_no_annot (
+    seed_id INTEGER PRIMARY KEY
+) WITHOUT ROWID
+""".strip()
+
 # Ordered tuple of the 18 non-PK columns in the cache table.
 # Used by both the builder (insert order) and the reader (SELECT column order).
 CACHE_COLUMNS: tuple[str, ...] = (
