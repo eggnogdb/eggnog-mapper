@@ -402,27 +402,23 @@ These spin up an internal `hmmpgmd` server (`--num_servers`, `--num_workers`,
 
 ### Annotation cache
 
-An optional precomputed per-seed annotation cache (`eggnog.db.annotcache`)
-ships with the data download and is **on by default** when the standard
-annotation options are used. For cached inputs, emapper reads annotations
-directly from the cache instead of running the full annotation engine for
-each seed.
+`eggnog.db.annotcache` holds the annotation of every eggNOG 7 seed protein,
+computed with the default parameters. It is part of the data download and is used
+automatically when the conditions below are met. Output is identical with and
+without it.
 
-**Speed impact.** On fully cached inputs (seeds already in the cache):
-- **1,250 seeds**: <1 second on `--cpu 8`, ~1.3 s on `--cpu 1`
-- **2,500 seeds**: still <1 second on `--cpu 8`, ~1.3 s on `--cpu 1`
-- **Without cache**: 2,500 seeds take 5 min 7 s on `--cpu 8`, 9 min 17 s on
-  `--cpu 1` on the same hardware → **452× faster** on `--cpu 8`, **443× faster**
-  on `--cpu 1`.
+Annotation time with 8 CPUs on a shared server, sequence search not included:
 
-Mixed runs (some seeds cached, some computed by the engine) are also much
-faster: 1,250 cached + 1,250 engine-fallback complete in 1.8 s on `--cpu 8`
-and 4.2 s on `--cpu 1`.
+| Input | With the file | Without it |
+|---|---|---|
+| Human proteome, 19,700 seeds, first run | 5 s | 8 min 27 s |
+| Human proteome, 19,700 seeds, file in the disk cache | 2 s | |
+| 20,000 seeds taken at random from the whole database, first run | 5 min 4 s | |
 
-Output is **byte-identical** between cached and engine paths — cache validation
-ensures correctness.
+The last case is limited by random disk reads: put the file on a fast disk if your
+inputs are very diverse (for example, metagenomes). The file takes 17 GB on disk.
 
-**Cache gate conditions.** The cache is automatically used when **all** of the
+**Conditions.** The cache is automatically used when **all** of the
 following are true:
 
 | Condition | Required value |
@@ -437,10 +433,9 @@ following are true:
 | `eggnog.db` fingerprint | matches cache build DB (self-fingerprint; no sidecar needed) |
 | `go-basic.obo` sha256 | matches cache build OBO |
 
-If any gate condition is not met, emapper silently falls back to the full
-engine (same output, just slower). Seeds that the engine would mark as
-`no_donor_orthologs` are not cached and are resolved by the engine on
-fallback.
+If any condition is not met, emapper computes the annotations with the full
+engine. Seeds that were annotated without result are recorded in the file too, and
+are reported as `no_donor_orthologs` with `--report_dropped`.
 
 **DB fingerprint (automatic, no setup needed).** The cache gate computes a
 lightweight fingerprint of `eggnog.db` at startup by sampling fixed byte offsets
@@ -482,6 +477,7 @@ eggnog-build-annotcache build-tsv \
     --out /data/eggnog.db.annotcache \
     --eggnog-db /data/eggnog.db \
     --obo /data/go-basic.obo \
+    --db-version 7.0.0 \
     [--computed-seeds /path/to/seeds.txt] \
     [--mapper-version-at-build "3.0.1"] \
     [--force]
@@ -493,6 +489,7 @@ eggnog-build-annotcache build-tsv \
 - `--out PATH` — write cache to this file (required).
 - `--eggnog-db PATH` — path to `eggnog.db` (required).
 - `--obo PATH` — path to `go-basic.obo` (required).
+- `--db-version STR` — eggNOG data version recorded in the file (required).
 - `--computed-seeds PATH` — optional plain text file (one integer seed ID per
   line; `#` and blank lines ignored) listing every seed run through the
   annotation pipeline. When provided, the builder:
@@ -515,6 +512,7 @@ eggnog-build-annotcache build-sidecar \
     --out /data/eggnog.db.annotcache \
     --eggnog-db /data/eggnog.db \
     --obo /data/go-basic.obo \
+    --db-version 7.0.0 \
     [--computed-seeds /path/to/seeds.txt] \
     [--mapper-version-at-build "3.0.1"] \
     [--force]
@@ -526,6 +524,7 @@ eggnog-build-annotcache build-sidecar \
 - `--out PATH` — write cache to this file (required).
 - `--eggnog-db PATH` — path to `eggnog.db` (required).
 - `--obo PATH` — path to `go-basic.obo` (required).
+- `--db-version STR` — eggNOG data version recorded in the file (required).
 - `--computed-seeds PATH`, `--mapper-version-at-build VERSION`, `--force` — same
   as `build-tsv`.
 
@@ -538,6 +537,7 @@ eggnog-build-annotcache build-tsv \
     --out /data/eggnog.db.annotcache \
     --eggnog-db /data/eggnog.db \
     --obo /data/go-basic.obo \
+    --db-version 7.0.0 \
     --computed-seeds /results/all_computed_seeds.txt \
     --mapper-version-at-build "3.0.1" \
     --force
