@@ -18,6 +18,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   missing DB raises a clear error instead of silently creating an empty file.
   Paths with special characters are URL-quoted before being passed to the
   URI. No throughput regression on random point-lookup workloads.
+- `--list_taxa` no longer crashes with `NameError: print_taxa`. The flag now
+  streams the values `--tax_scope` accepts (`auto`, `auto-broad`, plus every
+  clade resolvable from `eggnog.taxa.db` as `<taxid>\t<name>`) to stdout,
+  without loading `eggnog.db`. A missing `eggnog.taxa.db` raises a clear
+  error.
 
 ## [3.0.0-beta6] — 2026-08-12
 

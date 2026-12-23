@@ -62,8 +62,14 @@ def create_arg_parser():
     parser.add_argument('-v', '--version', action='store_true',
                         help="show version and exit.")
 
-    parser.add_argument('--list_taxa', action="store_true",
-                        help="List taxa available for --tax_scope, and exit")
+    parser.add_argument(
+        "--list_taxa",
+        action="store_true",
+        help=(
+            "Print the values --tax_scope accepts (auto, auto-broad, plus every "
+            "clade resolvable from eggnog.taxa.db as <taxid>\\t<name>), then exit."
+        ),
+    )
 
     parser.add_argument('--selftest', action="store_true",
                         help=("Download the small reference self-test dataset and verify "
@@ -493,8 +499,9 @@ def parse_args(parser):
     args.call_info = get_call_info()
 
     if args.list_taxa:
-        print_taxa()
-        sys.exit(0)
+        from eggnogmapper.annotation.list_taxa import list_tax_scope_catalog
+
+        sys.exit(list_tax_scope_catalog())
 
     if args.cpu == 0:
         args.cpu = multiprocessing.cpu_count()
