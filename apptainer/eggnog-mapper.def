@@ -6,13 +6,15 @@ From: python:3.12-slim-bookworm
 %arguments
     EMAPPER_VERSION=3.0.0
     DIAMOND_VERSION=2.1.24
-    MMSEQS_VERSION=latest
+    MMSEQS_VERSION=19-ab57c
     HMMER_VERSION=3.4
     PRODIGAL_VERSION=2.6.3
+    SRC_ARCHIVE=/tmp/emapper-src.tar.gz
 
 %labels
     org.opencontainers.image.title       eggNOG-mapper
     org.opencontainers.image.version     {{ EMAPPER_VERSION }}
+    org.opencontainers.image.revision    {{ EMAPPER_VERSION }}
     org.opencontainers.image.description Fast functional annotation using eggNOG orthology assignments
     org.opencontainers.image.source      https://github.com/eggnogdb/eggnog-mapper
     maintainer                           j.huerta@upm.es
@@ -23,7 +25,7 @@ From: python:3.12-slim-bookworm
 
 %files
     # build.sh creates this archive from git HEAD before calling apptainer build
-    /tmp/emapper-src.tar.gz /opt/emapper-src.tar.gz
+    {{ SRC_ARCHIVE }} /opt/emapper-src.tar.gz
 
 %environment
     export PATH=/opt/diamond:/opt/mmseqs/bin:/opt/hmmer/bin:/opt/prodigal:$PATH
@@ -48,25 +50,24 @@ From: python:3.12-slim-bookworm
 
     # ── Diamond {{ DIAMOND_VERSION }} ────────────────────────────────────────
     mkdir -p /opt/diamond
-    curl -sL \
+    curl -fsSL \
         https://github.com/bbuchfink/diamond/releases/download/v{{ DIAMOND_VERSION }}/diamond-linux64.tar.gz \
         | tar -xz -C /opt/diamond
     chmod +x /opt/diamond/diamond
 
     # ── MMseqs2 {{ MMSEQS_VERSION }} ─────────────────────────────────────────
-    mkdir -p /opt/mmseqs
     if [ "{{ MMSEQS_VERSION }}" = "latest" ]; then
-        curl -sL https://mmseqs.com/latest/mmseqs-linux-avx2.tar.gz \
-            | tar -xz -C /opt
-    else
-        curl -sL \
-            https://github.com/soedinglab/MMseqs2/releases/download/{{ MMSEQS_VERSION }}/mmseqs-linux-avx2.tar.gz \
-            | tar -xz -C /opt
+        echo "RC images must pin MMseqs2 to an explicit tag." >&2
+        exit 2
     fi
+    mkdir -p /opt/mmseqs
+    curl -fsSL \
+        https://github.com/soedinglab/MMseqs2/releases/download/{{ MMSEQS_VERSION }}/mmseqs-linux-avx2.tar.gz \
+        | tar -xz -C /opt
 
     # ── HMMER {{ HMMER_VERSION }} (compiled from source) ─────────────────────
     mkdir -p /tmp/hmmer-build
-    curl -sL http://eddylab.org/software/hmmer/hmmer-{{ HMMER_VERSION }}.tar.gz \
+    curl -fsSL http://eddylab.org/software/hmmer/hmmer-{{ HMMER_VERSION }}.tar.gz \
         | tar -xz -C /tmp/hmmer-build --strip-components=1
     cd /tmp/hmmer-build && \
         ./configure --prefix=/opt/hmmer > /dev/null 2>&1 && \
@@ -77,7 +78,7 @@ From: python:3.12-slim-bookworm
 
     # ── Prodigal {{ PRODIGAL_VERSION }} ──────────────────────────────────────
     mkdir -p /opt/prodigal
-    curl -sL \
+    curl -fsSL \
         https://github.com/hyattpd/Prodigal/releases/download/v{{ PRODIGAL_VERSION }}/prodigal.linux \
         -o /opt/prodigal/prodigal
     chmod +x /opt/prodigal/prodigal
@@ -115,3 +116,6 @@ import eggnogmapper.annotator._codec as c
 import eggnogmapper.annotator._collect_inner as ci
 print('Cython extensions loaded OK')
 "
+    python3.12 -I -c "import eggnogmapper.annotation.annotcache"
+    eggnog-build-annotcache --help > /dev/null
+    emapper.py --version > /dev/null
