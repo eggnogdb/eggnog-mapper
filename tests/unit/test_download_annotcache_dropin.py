@@ -82,7 +82,10 @@ def _load_module() -> types.ModuleType:
     _stub.version = types.ModuleType("eggnogmapper.version")  # type: ignore[attr-defined]
     _stub.version.__VERSION__ = "3.0.1"  # type: ignore[attr-defined]
 
+    from eggnogmapper import busy_server
+
     stubs = {
+        "eggnogmapper.busy_server": busy_server,
         "eggnogmapper": _stub,
         "eggnogmapper.common": _stub.common,
         "eggnogmapper.backends": _stub.backends,

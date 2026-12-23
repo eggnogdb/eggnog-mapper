@@ -56,6 +56,8 @@ the prior tag was `v3.0.0-beta6`.  For the complete v3 feature list see the
 - Interrupted or incomplete downloads of the new file are detected and removed.
 - Installation from the source package failed when Cython was present.
 - Annotation failed to start with Python 3.9.
+- `emapper.py --selftest` failed on correct installations: its reference results
+  had the output format of an earlier beta. They are now those of this version.
 - `download_eggnog_data.py` stopped when the server was busy (HTTP 429). It now
   waits and tries again.
 

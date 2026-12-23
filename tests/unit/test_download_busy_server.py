@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 import download_eggnog_data as dl
+from eggnogmapper import busy_server, selftest
 
 BODY = b"content" * 1000
 
@@ -40,11 +41,11 @@ def server():
 def waits(monkeypatch):
     """Record the waits instead of sleeping."""
     done = []
-    monkeypatch.setattr(dl.time, "sleep", done.append)
+    monkeypatch.setattr(busy_server.time, "sleep", done.append)
     return done
 
 
-@pytest.mark.parametrize("fetch", [dl._download_atomic, dl._http_get])
+@pytest.mark.parametrize("fetch", [dl._download_atomic, dl._http_get, selftest._download])
 def test_waits_and_completes(server, waits, tmp_path, fetch):
     server.statuses = [429, 503, 429]
     fetch(server.url, tmp_path / "file")
@@ -64,5 +65,5 @@ def test_gives_up_in_the_end(server, waits, tmp_path):
     server.statuses = [429] * 1000
     with pytest.raises(dl.DownloadError, match="HTTP 429"):
         dl._download_atomic(server.url, tmp_path / "file")
-    assert dl.BUSY_WAIT_TOTAL <= sum(waits) < dl.BUSY_WAIT_TOTAL + 300
+    assert busy_server.WAIT_TOTAL <= sum(waits) < busy_server.WAIT_TOTAL + 300
     assert not list(tmp_path.iterdir())

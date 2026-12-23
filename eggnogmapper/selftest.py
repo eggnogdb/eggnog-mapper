@@ -24,8 +24,9 @@ import tarfile
 import tempfile
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
+from .busy_server import open_when_free
 from .version import __VERSION__
 from .common import get_data_release
 from .utils import colorify
@@ -47,6 +48,15 @@ class SelfTestError(EmapperException):
     """Raised when the self-test cannot be set up (download/extract failure)."""
 
 
+# The golden outputs follow the output format, so a version that changes the
+# format needs a new bundle (scripts/build_selftest_bundle.sh).
+SELFTEST_BUNDLE = "eggnog-mapper-selftest-3.0.1.tar.gz"
+
+# The genome fixture is shorter than the 20 kb that Prodigal needs in genome mode;
+# the metagenome case covers Prodigal.
+EXTRA_ARGS = {"genome": ["--genepred", "search"]}
+
+
 def _selftest_url(release):
     """Return the bundle URL for a MAJOR.MINOR data release
     (``$EGGNOG_SELFTEST_URL`` overrides). The self-test data lives next to the
@@ -56,14 +66,14 @@ def _selftest_url(release):
     if override:
         return override
     return (f"https://data.cgmlab.org/eggnog-mapper/emapper-{release}"
-            f"/selftest/eggnog-mapper-selftest.tar.gz")
+            f"/selftest/{SELFTEST_BUNDLE}")
 
 
 def _download(url, dest_path):
     """Stream ``url`` to ``dest_path``."""
     req = Request(url, headers={"User-Agent": f"eggnog-mapper/{__VERSION__} (selftest)"})
     try:
-        with urlopen(req) as r, open(dest_path, "wb") as f:
+        with open_when_free(req) as r, open(dest_path, "wb") as f:
             while True:
                 buf = r.read(CHUNK)
                 if not buf:
@@ -185,7 +195,7 @@ def run_selftest(bundle_dir=None, release=None, cpu=1):
                 "-o", itype,
                 "--cpu", str(cpu),
                 "--override",
-            ]
+            ] + EXTRA_ARGS.get(itype, [])
             proc = subprocess.run(cmd, capture_output=True, text=True)
             got = out_dir / f"{itype}.emapper.annotations"
             want = golden / f"{itype}.annotations"

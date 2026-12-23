@@ -49,7 +49,7 @@ A single self-contained image bundles emapper **and** all search tools
 
 ```bash
 # get the image (see the downloads section for the exact URL)
-apptainer run eggnog-mapper-3.0.0.sif emapper.py --version
+apptainer run eggnog-mapper-3.0.1.sif emapper.py --version
 ```
 
 ### ③ pip / from source
@@ -269,7 +269,7 @@ reproduces the expected annotations for every input type:
 ```bash
 emapper.py --selftest
 # or, from the Apptainer image:
-apptainer run eggnog-mapper-3.0.0.sif emapper.py --selftest
+apptainer run eggnog-mapper-3.0.1.sif emapper.py --selftest
 ```
 
 It exits non-zero if anything mismatches. If you already have the bundle
@@ -289,12 +289,12 @@ HMMER and Prodigal, so nothing else needs installing. Its run-script **is**
 # annotate (bind your data dir + working dir as needed)
 apptainer run \
   --bind /path/to/data:/data \
-  eggnog-mapper-3.0.0.sif \
+  eggnog-mapper-3.0.1.sif \
   -i proteins.faa -o my_run --itype proteins \
   --data_dir /data --output_dir "$PWD" --cpu 8
 
 # verify the image end-to-end
-apptainer run eggnog-mapper-3.0.0.sif --selftest
+apptainer run eggnog-mapper-3.0.1.sif --selftest
 ```
 
 Prebuilt images are published alongside the data — see
@@ -607,7 +607,7 @@ Ship one `.sif` (all tools bundled), bind the data dir, and pass `--data_dir`.
 Great for schedulers where you can't install system packages:
 
 ```bash
-apptainer run --bind $DATA:/data eggnog-mapper-3.0.0.sif \
+apptainer run --bind $DATA:/data eggnog-mapper-3.0.1.sif \
   -i q.faa -o out --data_dir /data --output_dir "$PWD" --cpu 0 \
   --temp_dir /local/scratch --scratch_dir /local/scratch
 ```
@@ -623,7 +623,7 @@ https://data.cgmlab.org/eggnog-mapper/emapper-3.0/
 ├── data/        # eggnog.db, eggnog_proteins.dmnd, taxonomy, go-basic.obo,
 │                #   prebuilt caches (taxids.bin, fieldpresence.bin),
 │                #   optional mmseqs.tar.gz
-├── selftest/    # eggnog-mapper-selftest.tar.gz  (used by --selftest)
+├── selftest/    # eggnog-mapper-selftest-<version>.tar.gz  (used by --selftest)
 └── *.sif        # prebuilt Apptainer images (eggnog-mapper-3.0.x*.sif)
 ```
 
