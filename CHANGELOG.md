@@ -7,6 +7,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [3.0.1] — 2026-12-23
+
+### Fixed
+
+- All reference-database opens now use SQLite URI `mode=ro` (and `immutable=1`
+  where safe) across `db_sqlite.py`, `annotator/e7/db.py`, `tax_scope.py`,
+  `lineage.py`, and `ncbitaxa/ncbiquery.py`. emapper no longer modifies
+  `eggnog.db`, `eggnog.taxa.db`, or any other reference DB during a run; a
+  missing DB raises a clear error instead of silently creating an empty file.
+  Paths with special characters are URL-quoted before being passed to the
+  URI. No throughput regression on random point-lookup workloads.
+
 ## [3.0.0-beta6] — 2026-08-12
 
 ### Removed / renamed (pre-stable CLI cleanup)

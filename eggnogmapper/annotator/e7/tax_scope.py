@@ -12,8 +12,10 @@ Use ``TaxScopeCeilingResolver`` for ceiling resolution and the new
 """
 
 import logging
+import os
 import sqlite3
 from typing import TYPE_CHECKING, Optional
+from urllib.parse import quote
 
 from ..lineage import LineageCache
 
@@ -179,8 +181,14 @@ def resolve_name_to_taxid(name: str, taxa_db_path: str) -> Optional[str]:
     Returns:
         Taxid string, or ``None`` if not found.
     """
+    if not os.path.isfile(taxa_db_path):
+        raise FileNotFoundError(
+            f"eggnog.taxa.db not found at '{taxa_db_path}'. "
+            "Run download_eggnog_data.py to fetch the reference database."
+        )
     try:
-        conn = sqlite3.connect(taxa_db_path)
+        uri = f"file:{quote(str(taxa_db_path))}?mode=ro&immutable=1"
+        conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
         cursor = conn.execute(
             "SELECT taxid FROM species WHERE spname = ? COLLATE NOCASE LIMIT 1",
             (name,),

@@ -18,10 +18,12 @@ If the opened DB is not v7 (no `event_index` table), `__init__` raises
 Use eggnog-mapper 2.x for v5 databases.
 """
 
+import os
 import sqlite3
 import array
+from urllib.parse import quote
 
-from ..common import get_eggnogdb_file, existing_file
+from ..common import get_eggnogdb_file
 from ..emapperException import EmapperException
 
 
@@ -46,13 +48,17 @@ class AnnotDB:
 
     def __init__(self):
         eggnogdb_file = get_eggnogdb_file()
-        existing_file(eggnogdb_file)
+        if not os.path.isfile(eggnogdb_file):
+            raise EmapperException(
+                f"eggnog.db not found at '{eggnogdb_file}'. "
+                "Run download_eggnog_data.py to fetch the reference database."
+            )
 
-        self.conn = sqlite3.connect(eggnogdb_file)
+        uri = f"file:{quote(str(eggnogdb_file))}?mode=ro&immutable=1"
+        self.conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
 
         curs = self.conn.cursor()
         curs.execute("PRAGMA synchronous=OFF;")
-        curs.execute("PRAGMA journal_mode=OFF;")
         curs.execute("PRAGMA cache_size=2000;")
 
         # v7+ databases carry an `event_index` table. v3 requires v7;

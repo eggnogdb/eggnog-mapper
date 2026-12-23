@@ -7,6 +7,7 @@
 import os
 import pickle
 import sqlite3
+from urllib.parse import quote
 
 from ...emapperException import EmapperException
 from ...common import get_ncbitaxadb_file
@@ -37,18 +38,20 @@ class NCBITaxa(object):
         else:
             self.dbfile = dbfile
             
-        if not os.path.exists(self.dbfile):
-            raise EmapperException(f'Could not find NCBI database {self.dbfile}.')
-        
-        self.db = sqlite3.connect(self.dbfile)
+        if not os.path.isfile(self.dbfile):
+            raise EmapperException(
+                f"NCBI taxa database not found at '{self.dbfile}'. "
+                "Run download_eggnog_data.py to fetch the reference database."
+            )
 
-        if usemem == True:
-            source = sqlite3.connect(self.dbfile)
+        db_uri = f"file:{quote(str(self.dbfile))}?mode=ro&immutable=1"
+        if usemem:
+            source = sqlite3.connect(db_uri, uri=True, check_same_thread=False)
             self.db = sqlite3.connect(':memory:')
             source.backup(self.db)
             source.close()
         else:
-            self.db = sqlite3.connect(self.dbfile)
+            self.db = sqlite3.connect(db_uri, uri=True, check_same_thread=False)
         
         return
 

@@ -7,6 +7,7 @@ Used by tax_scope filtering to determine if species belong to a taxonomic clade.
 import os
 import pickle
 import sqlite3
+from urllib.parse import quote
 
 
 class LineageCache:
@@ -75,10 +76,16 @@ class LineageCache:
 
     def _load_from_sqlite(self, db_path):
         """Load lineage data from taxa.db SQLite."""
+        if not os.path.isfile(db_path):
+            raise FileNotFoundError(
+                f"eggnog.taxa.db not found at '{db_path}'. "
+                "Run download_eggnog_data.py to fetch the reference database."
+            )
         self._cache = {}
         self._tracks = {}
 
-        conn = sqlite3.connect(db_path)
+        uri = f"file:{quote(str(db_path))}?mode=ro&immutable=1"
+        conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
         try:
             cursor = conn.execute(
                 "SELECT taxid, track FROM species WHERE track IS NOT NULL"

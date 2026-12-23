@@ -25,3 +25,8 @@ tests/integration/out_v7/
 
 # internal orchestrator work log — not part of the repo
 task-log.md
+
+# Dev scratch not for release
+.coverage
+task-log-design.md
+

@@ -11,6 +11,8 @@ import os
 import sqlite3
 import tempfile
 from typing import Dict, Iterable, List, Optional, Set, Tuple
+from urllib.parse import quote
+
 from ..codec import decode_intlist
 
 
@@ -52,10 +54,14 @@ class EggnogDB:
             load_taxids: If True, load protein_names.taxid into memory array
         """
         self.db_path = db_path
-        try:
-            self.conn = sqlite3.connect(
-                f"file:{db_path}?mode=ro", uri=True, check_same_thread=False
+        if not os.path.isfile(db_path):
+            raise EggnogDBError(
+                f"eggnog database not found at '{db_path}'. "
+                "Run download_eggnog_data.py to fetch the reference database."
             )
+        try:
+            uri = f"file:{quote(str(db_path))}?mode=ro&immutable=1"
+            self.conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
             self.conn.row_factory = sqlite3.Row
             self.conn.execute("PRAGMA mmap_size=2147483648")   # 2 GB mmap window
             self.conn.execute("PRAGMA cache_size=-131072")      # 128 MB page cache
@@ -93,9 +99,8 @@ class EggnogDB:
         except Exception:
             pass
         try:
-            self.conn = sqlite3.connect(
-                f"file:{self.db_path}?mode=ro", uri=True, check_same_thread=False
-            )
+            uri = f"file:{quote(str(self.db_path))}?mode=ro&immutable=1"
+            self.conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
             self.conn.row_factory = sqlite3.Row
             # Workers do random sub-batch lookups, not full scans.
             # 256 MB mmap + 32 MB page cache is sufficient; keeping these
