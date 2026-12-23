@@ -359,6 +359,7 @@ and only queries still unaligned escalate to higher sensitivity, up to a ceiling
 
 ```bash
 --genepred prodigal           # default: predict ORFs with Prodigal (recommended)
+                              # with --itype genome it needs at least 20 kb of sequence
 --genepred search             # blastx-based gene inference (no external tool required;
                               #   slow on large genomes)
 --trans_table N               # genetic code

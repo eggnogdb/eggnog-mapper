@@ -44,6 +44,8 @@ the prior tag was `v3.0.0-beta6`.  For the complete v3 feature list see the
   system, and a missing database gives a clear error instead of an empty file.
 - `--genepred` defaults to `prodigal` for genome and metagenome input (it was
   `search`).
+  Prodigal needs at least 20 kb of sequence with `--itype genome`. For shorter
+  input use `--itype metagenome` or `--genepred search`.
 - The Apptainer image uses a fixed MMseqs2 release (19-ab57c).
 
 ### Fixed
