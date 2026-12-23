@@ -12,10 +12,8 @@ and flushes via ``executemany``.  On ``finalize()``:
      and aborts with :class:`BuilderInvariantError` on mismatch.
   3. Writes the ``meta`` key/value table (including the new ``list_*``
      and three-count fields when the bitset was set).
-  4. Checks free disk; skips ``VACUUM`` with a warning if headroom < 2×
-     the scratch file.
-  5. Calls ``VACUUM`` when safe; atomically renames the scratch file to
-     the final ``--out`` path.
+  4. Closes the database and atomically renames the scratch file to the
+     final ``--out`` path.
 """
 
 from __future__ import annotations
@@ -23,7 +21,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import shutil
 import sqlite3
 import sys
 from collections.abc import Iterable
@@ -310,7 +307,7 @@ class PlainWriter:
         return written
 
     def finalize(self) -> None:
-        """Finalise the cache: flush, write v2 state, insert meta, VACUUM, rename.
+        """Finalise the cache: flush, write v2 state, insert meta, rename.
 
         Order of operations:
 
@@ -321,9 +318,8 @@ class PlainWriter:
              before any rename if the invariant fails.
           3. Stamp ``row_count`` and v2 ``list_*`` keys into meta.
           4. Write all meta key/value pairs.
-          5. Check free disk; skip ``VACUUM`` if headroom < 2× cache.
-          6. ``VACUUM`` when safe; close the connection.
-          7. Atomically rename ``<out>.tmp`` → ``<out>``.
+          5. Close the connection.
+          6. Atomically rename ``<out>.tmp`` → ``<out>``.
 
         Raises:
             RuntimeError: If called more than once.
@@ -397,32 +393,12 @@ class PlainWriter:
         )
         self._conn.commit()
 
-        # 5. Disk-headroom check before VACUUM.
-        try:
-            tmp_size = os.path.getsize(self._tmp_path)
-            disk_free = shutil.disk_usage(self._tmp_path).free
-            if disk_free < 2 * tmp_size:
-                _logger.warning(
-                    "writer: insufficient free disk for VACUUM "
-                    "(free=%d, cache_size=%d). Skipping VACUUM. "
-                    "To compact manually: sqlite3 %s VACUUM;",
-                    disk_free,
-                    tmp_size,
-                    self._out_path,
-                )
-                self._conn.close()
-            else:
-                # 6. VACUUM.
-                self._conn.execute("VACUUM")
-                self._conn.close()
-        except Exception as exc:  # noqa: BLE001
-            _logger.warning("writer: VACUUM failed (%s); cache may be larger than optimal", exc)
-            try:
-                self._conn.close()
-            except Exception:  # noqa: BLE001
-                pass
+        # 5. Close.  No VACUUM: rows are only ever inserted, so there are no
+        # free pages to reclaim, and with temp_store=MEMORY it would hold a
+        # full copy of the cache (17 GB) in RAM.
+        self._conn.close()
 
-        # 7. Atomic rename.
+        # 6. Atomic rename.
         os.replace(self._tmp_path, self._out_path)
         _logger.info(
             "writer: cache finalised at %s (%d rows)", self._out_path, self._row_count

@@ -276,3 +276,18 @@ class TestAnnotCacheReaderIntegration:
             assert cache is not None
             row = cache.lookup(99999)
             assert row is None, f"Expected None for uncovered seed, got {row!r}"
+
+
+def test_finalize_does_not_vacuum(tmp_path: Path) -> None:
+    """finalize() must not VACUUM: at full scale it holds 17 GB in memory."""
+    from eggnogmapper.annotation.annotcache.builder.writer import PlainWriter
+
+    out_path = tmp_path / "eggnog.db.annotcache"
+    statements: list[str] = []
+    with PlainWriter(str(out_path), tmp_dir=str(tmp_path), meta_dict={"k": "v"}) as writer:
+        writer._open()
+        assert writer._conn is not None
+        writer._conn.set_trace_callback(statements.append)
+    assert out_path.exists()
+    assert not [s for s in statements if "VACUUM" in s.upper()]
+    assert any("meta" in s for s in statements)
