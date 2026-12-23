@@ -511,6 +511,8 @@ def download_annotcache(base_url, data_path, manifest, verify, force):
                 if not buf:
                     break
                 out_f.write(buf)
+        # mkstemp makes the file private; use the permissions of a normal download.
+        os.chmod(tmp_path, gz_dest.stat().st_mode & 0o777)
         os.replace(tmp_path, str(cache_dest))
         print(colorify("  decompressed eggnog.db.annotcache.gz → eggnog.db.annotcache", "green"))
     except Exception:

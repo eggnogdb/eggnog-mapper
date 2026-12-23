@@ -7,6 +7,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `download_eggnog_data.py` left `eggnog.db.annotcache` readable only by the user who
+  downloaded it. In shared installations, other users got correct results but without
+  the speed-up. For an existing file: `chmod a+r eggnog.db.annotcache`.
+
 ## [3.0.1] — 2026-12-23
 
 This is the **first stable v3 release**.  There was no 3.0.0 final release;
