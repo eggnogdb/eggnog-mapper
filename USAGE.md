@@ -400,6 +400,80 @@ and only queries still unaligned escalate to higher sensitivity, up to a ceiling
 These spin up an internal `hmmpgmd` server (`--num_servers`, `--num_workers`,
 `--port`, `--end_port`).
 
+### Annotation cache
+
+An optional precomputed per-seed annotation cache (`eggnog.db.annotcache`) is
+bundled with the 3.0 download set. When present and when all gate conditions
+are satisfied, emapper reads annotations directly from the cache instead of
+running the full annotation engine for each seed. This delivers significant
+speed-ups on inputs where most seeds are already covered (e.g. re-annotating
+all eggNOG proteins).
+
+**Cache gate conditions.** The cache is used only when ALL of the following hold:
+
+| Condition | Required value |
+|---|---|
+| `--tax_scope` | `auto` |
+| `--donor_pool` | `closest` |
+| `--target_orthologs` | `all` |
+| `--target_taxa` | not set |
+| `--excluded_taxa` | not set |
+| `--report_orthologs` | not set |
+| `--pfam_realign` | `none` (default) |
+| eggnog.db fingerprint | matches cache build DB (self-fingerprint; no sidecar file needed) |
+| go-basic.obo sha256 | matches cache build OBO |
+
+If any condition is not met, the cache is bypassed and the engine runs
+normally (no functional difference, only speed). Seeds that the engine would
+drop as 'no_donor_orthologs' are not in the cache and are resolved by the
+engine on fallback.
+
+**DB fingerprint (EMCACHE_IDv2).** The fingerprint is computed at startup by
+sampling fixed byte offsets of `eggnog.db` (40 KiB total I/O; well under 1 second
+on SSD). No external `eggnog.db.sha256` sidecar file is needed — the gate works
+with any existing `eggnog.db` without re-downloading it. The SQLite header's
+mutable bookkeeping fields (file change counter, journal-mode bytes, freelist
+pointers, and version-number fields) are masked to zero before hashing the first
+block, so journal-mode toggles, incremental-vacuum bookkeeping, and change-counter
+increments from a no-op open do not spuriously invalidate the cache.
+
+**Disabling the cache:**
+
+```bash
+emapper.py -i q.faa -o out --no_annotation_cache   # force full engine recomputation
+```
+
+**Checking cache usage (provenance).** The output header reports whether the
+cache was used:
+
+```
+##   annotation_cache=used
+##   annotation_cache=not_used (tax_scope_mismatch)
+```
+
+This line is suppressed by `--no_file_comments` together with all other `##`
+header lines.
+
+**Building the cache** (maintainers / advanced users):
+
+```bash
+# From TSV annotation shards (*.emapper.annotations) — primary source
+eggnog-build-annotcache build-tsv \
+    --from-tsv-shards /path/to/shards/ \
+    --out /data/eggnog.db.annotcache \
+    --eggnog-db /data/eggnog.db \
+    --obo /data/go-basic.obo \
+    --db-version 5.0.2
+
+# From the website annotations sidecar DB
+eggnog-build-annotcache build-sidecar \
+    --from-website-sidecar /path/to/eggnog-annotations.db \
+    --out /data/eggnog.db.annotcache \
+    --eggnog-db /data/eggnog.db \
+    --obo /data/go-basic.obo \
+    --db-version 5.0.2
+```
+
 ---
 
 ## Maximum performance on HPC clusters

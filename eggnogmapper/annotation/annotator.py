@@ -7,7 +7,7 @@ import time
 from collections import defaultdict, Counter
 
 from ..emapperException import EmapperException
-from ..common import get_call_info, get_data_path, ITYPE_PROTS, ITYPE_CDS
+from ..common import get_call_info, get_data_path, get_eggnogdb_file, ITYPE_PROTS, ITYPE_CDS
 from ..utils import colorify
 from ..search.hmmer.hmmer_seqio import iter_fasta_seqs
 
@@ -103,6 +103,15 @@ class Annotator:
 
         self.resume = args.resume
 
+        # Annotation cache: on-by-default; disabled by --no_annotation_cache.
+        self.use_annotation_cache = not getattr(args, "no_annotation_cache", False)
+
+        # Provenance string written into the output header.  Set to a safe
+        # default here; overwritten eagerly by _prepare_annotation_cache(),
+        # which is called from _annotate() before _applied_filters() is read
+        # by output.output_annotations().
+        self._annotation_cache_provenance: str = "not_used (not_evaluated)"
+
         return
 
     def _go_namespace_split(self) -> bool:
@@ -138,8 +147,138 @@ class Annotator:
             # the legacy combined fallback, so the two modes are reproducibly
             # distinguishable from the output file alone (not just a log line).
             "go_namespace_split": self._go_namespace_split(),
+            # Annotation cache provenance: "used" | "not_used (<reason>)".
+            # Written to the output header for auditing.  Set eagerly by
+            # _prepare_annotation_cache() before this dict is captured.
+            "annotation_cache": self._annotation_cache_provenance,
         }
 
+
+    def _prepare_annotation_cache(self, eggnog_db: object) -> None:
+        """Open the annotation cache and evaluate the gate eagerly.
+
+        Must be called from ``_annotate()`` (which is NOT a generator) BEFORE
+        the output chain reads ``_applied_filters()``.  Stashes results on
+        ``self`` so ``_annotate_batched`` (a generator; runs lazily) can pick
+        them up without re-opening.
+
+        Side-effects (always set, even on failure):
+            self._annot_cache_available (bool): True iff the annotcache package
+                imported successfully.
+            self._annot_cache_handle (Optional[AnnotCache]): open cache or None.
+            self._annot_cache_gate (Optional[CacheGateResult]): gate decision or
+                None when the package is unavailable.
+            self._annotation_cache_provenance (str): human-readable decision
+                string; written into the output header.
+
+        Args:
+            eggnog_db: The open eggnog DB object (unused here; accepted so the
+                caller's call site mirrors future needs and reads clearly).
+
+        Note:
+            Any unexpected exception is caught broadly; the cache is disabled
+            for the run and the engine-only fallback is used transparently.
+        """
+        # FIX (orchestrator fix-pass, Bug 1): cache-open + gate-evaluation
+        # extracted from _annotate_batched so provenance is set before
+        # _applied_filters() is captured by output.output_annotations().
+
+        # Safe defaults — always overwritten below.
+        self._annot_cache_available: bool = False
+        self._annot_cache_handle = None
+        self._annot_cache_gate = None
+
+        try:
+            from .batch_annotate import resolve_go_obo_path
+            from eggnogmapper.annotation.annotcache import AnnotCache, CacheGateResult
+            from eggnogmapper.annotation.annotcache.meta import GateInputs
+            from eggnogmapper.annotation.annotcache.identity import (
+                resolve_obo_sha256,
+                fingerprint_db,
+            )
+
+            self._annot_cache_available = True
+        except ImportError:
+            self._annotation_cache_provenance = (
+                "not_used (annotcache_package_unavailable)"
+            )
+            print(
+                colorify(
+                    "annotation cache: not_used (annotcache_package_unavailable)",
+                    "yellow",
+                ),
+                file=sys.stderr,
+            )
+            return
+
+        if not self.use_annotation_cache:
+            gate = CacheGateResult(False, "disabled_by_cli")
+            self._annotation_cache_provenance = "not_used (disabled_by_cli)"
+            self._annot_cache_gate = gate
+            print(
+                colorify("annotation cache: not_used (disabled_by_cli)", "lblue"),
+                file=sys.stderr,
+            )
+            return
+
+        try:
+            go_ns = self._go_namespace_split()
+            obo_path = resolve_go_obo_path() if go_ns else None
+
+            try:
+                db_fingerprint = fingerprint_db(get_eggnogdb_file())
+            except Exception as _id_err:
+                print(
+                    colorify(
+                        f"annotcache: cannot compute DB fingerprint ({_id_err}); "
+                        "cache disabled for this run.",
+                        "yellow",
+                    ),
+                    file=sys.stderr,
+                )
+                db_fingerprint = ""
+
+            gate_inputs = GateInputs(
+                tax_scope=self.tax_scope,
+                donor_pool=self.donor_pool,
+                target_orthologs=self.target_orthologs,
+                target_taxa=self.target_taxa,
+                excluded_taxa=self.excluded_taxa,
+                go_namespace_split=go_ns,
+                obo_sha256=resolve_obo_sha256(obo_path) if go_ns else None,
+                eggnog_db_fingerprint=db_fingerprint,
+                report_orthologs=bool(self.report_orthologs),
+                pfam_realign=self.pfam_realign,
+                md5=bool(self.md5),
+            )
+
+            cache_file = get_eggnogdb_file() + ".annotcache"
+            cache = AnnotCache.open(cache_file)
+            if cache is not None:
+                gate = cache.evaluate_gate(gate_inputs)
+            else:
+                gate = CacheGateResult(False, "no_cache_file")
+
+            provenance = "used" if gate.usable else f"not_used ({gate.reason})"
+            self._annotation_cache_provenance = provenance
+            self._annot_cache_handle = cache
+            self._annot_cache_gate = gate
+            print(
+                colorify(f"annotation cache: {provenance}", "lblue"), file=sys.stderr
+            )
+
+        except Exception as _prep_err:
+            print(
+                colorify(
+                    f"annotcache: unexpected error during cache preparation "
+                    f"({_prep_err}); cache disabled for this run.",
+                    "yellow",
+                ),
+                file=sys.stderr,
+            )
+            self._annotation_cache_provenance = "not_used (prepare_error)"
+            self._annot_cache_handle = None
+            self._annot_cache_gate = CacheGateResult(False, "prepare_error")
 
     ##
     def annotate(self, hits_gen_func, annot_file, excel_file, orthologs_file,
@@ -335,6 +474,10 @@ class Annotator:
                 "EGGNOG_GO_OBO. Mode recorded as go_namespace_split=False in the "
                 "output header.", "red"), file=sys.stderr)
         eggnog_db = get_eggnog_db()
+        # FIX (orchestrator fix-pass, Bug 1): evaluate cache gate eagerly here
+        # so self._annotation_cache_provenance is set before annotate() calls
+        # self._applied_filters() to wire the output header.
+        self._prepare_annotation_cache(eggnog_db)
         return self._annotate_batched(hits_gen_func, annots_parser, eggnog_db)
 
 
@@ -344,7 +487,7 @@ class Annotator:
 
         Only for v7+ integer-encoded databases.
         """
-        from .batch_annotate import annotate_batch, get_lineage_cache, _get_engine
+        from .batch_annotate import get_lineage_cache, _get_engine
         from eggnogmapper.annotator.e7.ceiling import TaxScopeCeilingResolver
         from ..common import get_ncbitaxadb_file
 
@@ -367,158 +510,163 @@ class Annotator:
             file=sys.stderr,
         )
 
-        # Process-pool parallelism for the annotation phase. Each worker
-        # inherits the parent's loaded engine (taxid_array,
-        # lineage_cache) via fork-COW and reopens its own SQLite
-        # connection in the post-fork initializer. Pool is created once
-        # for the full mapper run and reused across batches.
-        pool = None
-        _orig_sigterm = _orig_sigint = None
-        n_workers = max(int(getattr(self, "cpu", 1) or 1), 1)
-        if n_workers > 1:
-            import multiprocessing
-            import signal as _signal
-            from eggnogmapper.annotator.e7.annotate import (
-                _register_worker_engine,
-                _worker_init_after_fork,
-            )
+        # ------------------------------------------------------------------ #
+        # Dispatch: cache-aware path or engine-only fallback                  #
+        # ------------------------------------------------------------------ #
+        # FIX (orchestrator fix-pass, Bug 1): cache + gate are now set
+        # eagerly by _prepare_annotation_cache() (called from _annotate()
+        # before _applied_filters() is read), so the output header reflects
+        # the real gate decision rather than the "not_evaluated" default.
+        _annotcache_available: bool = getattr(self, "_annot_cache_available", False)
+        cache = getattr(self, "_annot_cache_handle", None)
+        gate = getattr(self, "_annot_cache_gate", None)
 
-            engine = _get_engine(
-                eggnog_db, ceiling_resolver, self.donor_pool, self.lazy_cascade
-            )
-            _register_worker_engine(engine)
-            ctx = multiprocessing.get_context("fork")
-            # Workers are long-lived (no maxtasksperchild) to avoid
-            # os.fork() ENOMEM under memory pressure; cache growth is
-            # instead bounded by _OG_CACHE_MAX / _LINEAGE_CACHE_MAX in
-            # AnnotationEngine with half-eviction on overflow.
-            pool = ctx.Pool(n_workers, initializer=_worker_init_after_fork)
-            print(
-                colorify(f"Annotation pool: {n_workers} workers (fork)", "lblue"),
-                file=sys.stderr,
-            )
+        if _annotcache_available:
+            from eggnogmapper.annotation.annotcache import CacheGateResult
+            from eggnogmapper.annotation.annotcache.dispatcher import dispatch_batched
 
-            # Forward SIGTERM/SIGINT to workers so they exit promptly
-            # instead of leaving pool.join() hanging after a
-            # job-scheduler kill. Original handlers are restored before
-            # re-raising so the process terminates normally.
-            def _pool_signal_handler(signum, frame, _pool=pool):
+            if gate is None:
+                gate = CacheGateResult(False, "prepare_error")
+            cache_arg = cache if (gate is not None and gate.usable) else None
+            try:
+                yield from dispatch_batched(
+                    self,
+                    hits_gen_func,
+                    annots_parser,
+                    eggnog_db,
+                    cache=cache_arg,
+                    gate=gate,
+                    ceiling_resolver=ceiling_resolver,
+                )
+            finally:
+                if cache is not None:
+                    cache.close()
+        else:
+            # Annotcache package not available: run the original engine-only
+            # loop directly (copy of the pre-cache dispatch logic).
+            from .batch_annotate import annotate_batch
+
+            n_workers = max(int(getattr(self, "cpu", 1) or 1), 1)
+            pool = None
+            _orig_sigterm = _orig_sigint = None
+
+            if n_workers > 1:
+                import multiprocessing
+                import signal as _signal
+                from eggnogmapper.annotator.e7.annotate import (
+                    _register_worker_engine,
+                    _worker_init_after_fork,
+                )
+
+                engine = _get_engine(
+                    eggnog_db, ceiling_resolver, self.donor_pool, self.lazy_cascade
+                )
+                _register_worker_engine(engine)
+                ctx = multiprocessing.get_context("fork")
+                pool = ctx.Pool(n_workers, initializer=_worker_init_after_fork)
+                print(
+                    colorify(f"Annotation pool: {n_workers} workers (fork)", "lblue"),
+                    file=sys.stderr,
+                )
+
+                def _pool_signal_handler(signum, frame, _pool=pool):
+                    try:
+                        if _orig_sigterm is not None:
+                            _signal.signal(_signal.SIGTERM, _orig_sigterm)
+                        if _orig_sigint is not None:
+                            _signal.signal(_signal.SIGINT, _orig_sigint)
+                        _pool.terminate()
+                    except Exception:
+                        pass
+                    import os as _os
+                    _os.kill(_os.getpid(), signum)
+
                 try:
-                    if _orig_sigterm is not None:
-                        _signal.signal(_signal.SIGTERM, _orig_sigterm)
-                    if _orig_sigint is not None:
-                        _signal.signal(_signal.SIGINT, _orig_sigint)
-                    _pool.terminate()
-                except Exception:
+                    _orig_sigterm = _signal.signal(_signal.SIGTERM, _pool_signal_handler)
+                    _orig_sigint = _signal.signal(_signal.SIGINT, _pool_signal_handler)
+                except (ValueError, OSError):
                     pass
-                import os as _os
-                _os.kill(_os.getpid(), signum)
+
+            sub_batch_size = self.annot_batch_size
+            target = max(1000, n_workers * sub_batch_size * 2)
+            batch = []
+
+            def _dispatch(b):
+                return annotate_batch(
+                    b,
+                    eggnog_db,
+                    annot=self.annot,
+                    target_orthologs=self.target_orthologs,
+                    target_taxa=self.target_taxa,
+                    excluded_taxa=self.excluded_taxa,
+                    seed_ortholog_score=self.annot_score,
+                    seed_ortholog_evalue=self.annot_evalue,
+                    ceiling_resolver=ceiling_resolver,
+                    donor_pool=self.donor_pool,
+                    lazy_cascade=self.lazy_cascade,
+                    pool=pool,
+                    dropped_writer=self._dropped_writer,
+                    sub_batch_size=sub_batch_size,
+                )
 
             try:
-                _orig_sigterm = _signal.signal(_signal.SIGTERM, _pool_signal_handler)
-                _orig_sigint = _signal.signal(_signal.SIGINT, _pool_signal_handler)
-            except (ValueError, OSError):
-                # Not in main thread — skip signal forwarding.
-                pass
+                distinct = 0
+                last_seed = None
+                line_cap = target * 20
+                for args_tuple in self.iter_hit_lines(hits_gen_func, annots_parser):
+                    if args_tuple[-1] is not None:
+                        yield ((args_tuple[0], args_tuple[-1]), True)
+                        continue
+                    seed = args_tuple[0][1]
+                    if seed != last_seed:
+                        if distinct >= target or len(batch) >= line_cap:
+                            yield from _dispatch(batch)
+                            batch = []
+                            distinct = 0
+                        distinct += 1
+                        last_seed = seed
+                    batch.append(args_tuple)
 
-        # Per-worker sub-batch size (seeds bulk-queried per pool task), tunable
-        # via --annot_batch_size. The outer batch is sized to give every worker
-        # ~2 sub-batches so the pool stays saturated.
-        sub_batch_size = self.annot_batch_size
-        target = max(1000, n_workers * sub_batch_size * 2)
-        batch = []
+                if batch:
+                    yield from _dispatch(batch)
 
-        def _dispatch(b):
-            return annotate_batch(
-                b,
-                eggnog_db,
-                annot=self.annot,
-                target_orthologs=self.target_orthologs,
-                target_taxa=self.target_taxa,
-                excluded_taxa=self.excluded_taxa,
-                seed_ortholog_score=self.annot_score,
-                seed_ortholog_evalue=self.annot_evalue,
-                ceiling_resolver=ceiling_resolver,
-                donor_pool=self.donor_pool,
-                lazy_cascade=self.lazy_cascade,
-                pool=pool,
-                dropped_writer=self._dropped_writer,
-                sub_batch_size=sub_batch_size,
-            )
+            except EmapperException:
+                raise
+            except Exception as e:
+                import traceback
 
-        try:
-            # Seeds arrive sorted (always): size the batch by the number of
-            # DISTINCT seeds (cutting only at block boundaries) rather than by
-            # line count. On redundant inputs a line-count batch can dedup down
-            # to a handful of unique seeds and leave most workers idle; counting
-            # distinct seeds keeps every worker fed with ~sub_batch_size seeds.
-            distinct = 0
-            last_seed = None
-            # Cap the batch's line count too, so a very redundant input
-            # (many queries per seed) can't balloon a single batch's memory
-            # while it waits to reach the distinct-seed target.
-            line_cap = target * 20
-            for args_tuple in self.iter_hit_lines(hits_gen_func, annots_parser):
-                if args_tuple[-1] is not None:  # already annotated (resume)
-                    yield ((args_tuple[0], args_tuple[-1]), True)
-                    continue
-                seed = args_tuple[0][1]
-                if seed != last_seed:
-                    # New seed block. Flush a full batch before starting it
-                    # so a block is never split across batches.
-                    if distinct >= target or len(batch) >= line_cap:
-                        yield from _dispatch(batch)
-                        batch = []
-                        distinct = 0
-                    distinct += 1
-                    last_seed = seed
-                batch.append(args_tuple)
+                traceback.print_exc()
+                raise EmapperException(f"Error: batch annotation failed. " + str(e))
+            finally:
+                import signal as _sig
+                import threading as _thr
 
-            if batch:
-                yield from _dispatch(batch)
+                for _snum, _orig in (
+                    (_sig.SIGTERM, _orig_sigterm),
+                    (_sig.SIGINT, _orig_sigint),
+                ):
+                    if _orig is not None:
+                        try:
+                            _sig.signal(_snum, _orig)
+                        except (ValueError, OSError):
+                            pass
 
-        except EmapperException:
-            raise
-        except Exception as e:
-            import traceback
-
-            traceback.print_exc()
-            raise EmapperException(f"Error: batch annotation failed. " + str(e))
-        finally:
-            import signal as _sig
-            import threading as _thr
-
-            # Restore signal handlers before pool shutdown to prevent
-            # re-entrant terminate() calls if a signal fires during join.
-            for _snum, _orig in (
-                (_sig.SIGTERM, _orig_sigterm),
-                (_sig.SIGINT, _orig_sigint),
-            ):
-                if _orig is not None:
-                    try:
-                        _sig.signal(_snum, _orig)
-                    except (ValueError, OSError):
-                        pass
-
-            if pool is not None:
-                pool.close()
-                # Join with a 120 s timeout. If workers are stuck (e.g.
-                # blocked on NFS I/O or killed by the OOM killer),
-                # force-terminate instead of hanging the parent forever.
-                _t = _thr.Thread(target=pool.join, daemon=True)
-                _t.start()
-                _t.join(timeout=120)
-                if _t.is_alive():
-                    print(
-                        colorify(
-                            "WARNING: annotation workers did not exit within"
-                            " 120 s; force-terminating.",
-                            "red",
-                        ),
-                        file=sys.stderr,
-                    )
-                    pool.terminate()
-                    pool.join()
+                if pool is not None:
+                    pool.close()
+                    _t = _thr.Thread(target=pool.join, daemon=True)
+                    _t.start()
+                    _t.join(timeout=120)
+                    if _t.is_alive():
+                        print(
+                            colorify(
+                                "WARNING: annotation workers did not exit within"
+                                " 120 s; force-terminating.",
+                                "red",
+                            ),
+                            file=sys.stderr,
+                        )
+                        pool.terminate()
+                        pool.join()
 
         return
 

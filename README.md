@@ -10,9 +10,10 @@ reactions and more — are transferred from fine-grained orthologs, which is mor
 precise than best-hit/BLAST transfer because it avoids annotation from close
 paralogs.
 
-> **v3 targets the eggNOG 7 database** (~59 million proteins across the tree of
-> life). It is **not** compatible with eggNOG 5 data. See **[USAGE.md](USAGE.md)**
-> for the complete manual (basic → advanced → HPC → containers).
+> **v3.0.1 is the first stable v3 release**, targeting the eggNOG 7 database
+> (~59 million proteins across the tree of life). It is **not** compatible with
+> eggNOG 5 data. See **[USAGE.md](USAGE.md)** for the complete manual
+> (basic → advanced → HPC → containers).
 
 ## Three ways to run
 
@@ -46,6 +47,8 @@ Prebuilt images and databases: **https://data.cgmlab.org/eggnog-mapper/**
   Prodigal (`apptainer/build.sh`).
 - **Optional MMseqs2 backend**, gzip/bzip2 input autodetection, Cython-accelerated
   inner loops, and `--resume` for interrupted runs.
+- **Precomputed annotation cache** (`eggnog.db.annotcache`): on-by-default when
+  present; `--no_annotation_cache` to opt out.  Bundled with the 3.0 download.
 
 ## Install
 

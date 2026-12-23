@@ -14,12 +14,14 @@ novel_fams (-F) was removed in v3.0 (the search mode is gone).
 """
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
 import subprocess
 import sys
 import tarfile
+import tempfile
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -94,13 +96,59 @@ def fetch_manifest(base_url):
         raise
 
 
+def _parse_version(v: str):
+    """Tolerant version parser that accepts PEP-440 pre-release tags.
+
+    Uses ``packaging.version.Version`` when available (it is an indirect
+    dep via pip/setuptools).  Falls back to a legacy tuple-split that
+    strips any ``-{alpha,beta,rc}N`` suffix before parsing, so callers
+    comparing versions across release and pre-release strings work
+    correctly even without the ``packaging`` package.
+
+    Args:
+        v: Version string — e.g. ``"3.0.1"``, ``"3.0.0-beta7"``,
+           ``"4.0"``, ``"nonsense"`` (will raise ``ValueError``).
+
+    Returns:
+        A ``packaging.version.Version`` object when ``packaging`` is
+        available, otherwise a ``tuple[int, ...]`` of the core
+        (pre-release-stripped) numeric segments.
+
+    Raises:
+        ValueError: When the version string is unparseable in fallback
+            mode (e.g. non-numeric segment after stripping).
+        InvalidVersion: When ``packaging`` is available and the string
+            is not a valid PEP-440 version.
+    """
+    try:
+        from packaging.version import Version
+
+        return Version(v)
+    except ImportError:
+        # packaging is pulled in transitively via pip/setuptools; if the
+        # installer somehow lacks it, fall back to the legacy tuple parser
+        # with pre-release stripping.
+        core = v.split("-", 1)[0]
+        return tuple(int(x) for x in core.split("."))
+
+
 def check_compat(manifest):
     """Refuse to install if mapper is older than manifest's minimum."""
     mn = manifest.get("min_mapper_version")
     if not mn:
         return
-    cur = tuple(int(x) for x in __VERSION__.split("."))
-    need = tuple(int(x) for x in mn.split("."))
+    try:
+        cur = _parse_version(__VERSION__)
+        need = _parse_version(mn)
+    except Exception as exc:
+        print(
+            colorify(
+                f"WARNING: could not parse version for compatibility check "
+                f"(cur={__VERSION__!r}, need={mn!r}): {exc}; skipping.",
+                "yellow",
+            )
+        )
+        return
     if cur < need:
         sys.exit(
             f"This DB (manifest min_mapper_version={mn}) is too new for "
@@ -220,6 +268,84 @@ def download_pfam_db(base_url, data_path, manifest, verify, force):
     untar_gz(p, data_path)
 
 
+def download_annotcache(base_url, data_path, manifest, verify, force):
+    """Download eggnog.db.annotcache (optional).
+
+    The artefact is optional: a 404 or missing manifest entry logs a yellow
+    line and returns cleanly.  Modelled on the ``download_annotations``
+    try/except ``DownloadError`` block around ``eggnog.db.taxids.bin`` /
+    ``eggnog.db.fieldpresence.bin``.
+
+    The ``.annotcache`` may be served gzip-compressed as
+    ``eggnog.db.annotcache.gz`` on some mirrors.  The uncompressed name is
+    tried first; if that 404s the ``.gz`` variant is downloaded and gunzipped
+    atomically (temp file + ``os.replace``) to the final destination.
+
+    DB identity is determined by an inexpensive self-fingerprint of
+    ``eggnog.db`` computed at runtime (EMCACHE_IDv2); no ``eggnog.db.sha256``
+    sidecar file is required or downloaded.
+
+    Args:
+        base_url: Base URL for the data server.
+        data_path: Directory to write files into.
+        manifest: Parsed manifest dict or ``None``.
+        verify: Whether to verify sha256 checksums.
+        force: Whether to overwrite existing files (unused here — callers
+            already gate on ``pexists``; kept for signature consistency).
+    """
+    # ---- eggnog.db.annotcache ----
+    cache_dest = Path(data_path) / "eggnog.db.annotcache"
+
+    # Try uncompressed first (preferred: single stream, no extra temp).
+    try:
+        download_artifact(base_url, "eggnog.db.annotcache", data_path, manifest, verify)
+        print(colorify("  eggnog.db.annotcache downloaded.", "green"))
+        return
+    except DownloadError as exc_plain:
+        if "HTTP 404" not in str(exc_plain):
+            # Non-404 error (network, checksum, …) — surface it.
+            raise
+
+    # 404 on the plain name: try the .gz fallback.
+    gz_name = "eggnog.db.annotcache.gz"
+    gz_dest = Path(data_path) / gz_name
+    try:
+        download_artifact(base_url, gz_name, data_path, manifest, verify)
+    except DownloadError as exc_gz:
+        print(colorify(
+            f"  (optional) eggnog.db.annotcache not available "
+            f"(tried uncompressed and .gz; last error: {exc_gz}); "
+            "emapper will use the engine path (no speed-up).",
+            "yellow",
+        ))
+        return
+
+    # Gunzip atomically into the final destination.
+    tmp_fd, tmp_path = tempfile.mkstemp(dir=str(data_path), suffix=".annotcache.tmp")
+    try:
+        with gzip.open(str(gz_dest), "rb") as gz_f, os.fdopen(tmp_fd, "wb") as out_f:
+            while True:
+                chunk = gz_f.read(1 << 20)
+                if not chunk:
+                    break
+                out_f.write(chunk)
+        os.replace(tmp_path, str(cache_dest))
+        print(colorify(f"  decompressed {gz_name} → eggnog.db.annotcache", "green"))
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+    finally:
+        # Remove the .gz once successfully decompressed (or on failure —
+        # the caller can re-run with -f to retry from scratch).
+        try:
+            gz_dest.unlink()
+        except OSError:
+            pass
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -265,6 +391,13 @@ def main():
     parser.add_argument("--no-verify", action="store_true", dest="no_verify",
                         help=("Skip checksum verification when the server ships a "
                               "manifest.json. Currently a no-op when no manifest is present."))
+
+    parser.add_argument("--skip-annotcache", action="store_true",
+                        dest="skip_annotcache",
+                        help=("Skip downloading the precomputed annotation cache "
+                              "(<data_dir>/eggnog.db.annotcache). "
+                              "emapper falls back to full engine computation when the "
+                              "cache file is absent."))
 
     args = parser.parse_args()
 
@@ -317,6 +450,20 @@ def main():
             print("Skipping")
     elif not args.quiet:
         print(colorify("Skipping eggnog.db (already present). Use -f to force.", "lblue"))
+
+    # ---- Annotation cache (optional; on-by-default; skip with --skip-annotcache) ----
+    if not args.skip_annotcache:
+        cache_path = os.path.join(data_path, "eggnog.db.annotcache")
+        if args.force or not pexists(cache_path):
+            if args.allyes or ask("Download annotation cache?") == "y":
+                print(colorify(f"Downloading eggnog.db.annotcache at {data_path}…", "green"))
+                download_annotcache(base_url, data_path, manifest, verify, args.force)
+            else:
+                print(colorify("Skipping annotation cache — emapper will use the engine "
+                               "path (no speed-up).", "yellow"))
+        elif not args.quiet:
+            print(colorify("Skipping eggnog.db.annotcache (already present). Use -f to force.",
+                           "lblue"))
 
     # ---- GO namespace OBO (needed for the MF/BP/CC GO cascade) ----
     obo_dest = os.path.join(data_path, "go-basic.obo")

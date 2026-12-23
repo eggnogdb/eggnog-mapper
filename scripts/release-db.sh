@@ -51,9 +51,11 @@ done
 [[ -z "$PUBLIC_BASE_URL" ]]  && err "--public-base-url required (used for post-upload verify)"
 [[ -d "$SOURCE_DIR" ]]       || err "--source-dir not a directory: $SOURCE_DIR"
 
+# Resolve repo root unconditionally (needed by helper scripts).
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
 # default min_mapper_version from this checkout's version.py
 if [[ -z "$MIN_MAPPER_VERSION" ]]; then
-  REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
   MIN_MAPPER_VERSION="$(grep -oP "__VERSION__\s*=\s*'\K[^']+" "$REPO_ROOT/eggnogmapper/version.py" 2>/dev/null || echo "3.0.0")"
 fi
 
@@ -85,8 +87,15 @@ TAXA_FILES=(eggnog.taxa.db)
 [[ -n "$TRAVERSE_PKL" ]] && TAXA_FILES+=("$TRAVERSE_PKL")
 maybe tar -czf eggnog.taxa.tar.gz "${TAXA_FILES[@]}"
 
+if [[ -f eggnog.db.annotcache ]]; then
+  note "compress: eggnog.db.annotcache.gz"
+  [[ -f eggnog.db.annotcache.gz && eggnog.db.annotcache.gz -nt eggnog.db.annotcache ]] \
+    || maybe gzip -k -f eggnog.db.annotcache
+fi
+
 # ---------- artifact list ----------
 ARTIFACTS=(eggnog.db.gz eggnog.taxa.tar.gz eggnog_proteins.dmnd.gz)
+[[ -f eggnog.db.annotcache.gz ]] && ARTIFACTS+=(eggnog.db.annotcache.gz)
 
 # ---------- sha256 + sizes ----------
 note "hash + size for ${#ARTIFACTS[@]} artifacts"

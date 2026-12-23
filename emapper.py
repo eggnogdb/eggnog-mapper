@@ -434,6 +434,12 @@ def create_arg_parser():
                                 "is measured in distinct seeds so all workers stay fed even on highly redundant inputs. "
                                 "Default: 125."))
 
+    pg_annot.add_argument("--no_annotation_cache", action="store_true",
+                          help=("Disable the precomputed per-seed annotation cache "
+                                "(<data_dir>/eggnog.db.annotcache). "
+                                "By default the cache is used when present and compatible; this flag forces full "
+                                "engine recomputation. See USAGE 'Annotation cache' for the gate conditions."))
+
     ##
     pg_out = parser.add_argument_group('Output options')
 
