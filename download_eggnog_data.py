@@ -268,69 +268,244 @@ def download_pfam_db(base_url, data_path, manifest, verify, force):
     untar_gz(p, data_path)
 
 
-def download_annotcache(base_url, data_path, manifest, verify, force):
-    """Download eggnog.db.annotcache (optional).
+def _is_cache_up_to_date(
+    local_path: Path,
+    url: str,
+    chunk_timeout: int = 30,
+) -> bool:
+    """Check whether the local file is byte-identical in size to the remote.
 
-    The artefact is optional: a 404 or missing manifest entry logs a yellow
-    line and returns cleanly.  Modelled on the ``download_annotations``
-    try/except ``DownloadError`` block around ``eggnog.db.taxids.bin`` /
-    ``eggnog.db.fieldpresence.bin``.
+    Uses HTTP HEAD and ``Content-Length`` as a cheap identity signal.
+    Falls back to a ``GET Range: bytes=0-0`` if the server rejects HEAD
+    or omits ``Content-Length`` (e.g. CDNs that use chunked encoding).
+
+    Args:
+        local_path: Path to the local file.  Must exist; call site checks.
+        url: Remote URL for the same artefact.
+        chunk_timeout: Socket timeout in seconds for the probe request.
+
+    Returns:
+        ``True`` if the local file exists AND its size equals the remote
+        ``Content-Length``.  ``False`` on any network error or if the
+        server cannot supply a reliable content length — callers must
+        then proceed with the download.
+    """
+    if not local_path.exists():
+        return False
+    local_size: int = local_path.stat().st_size
+
+    # --- attempt 1: HEAD + Content-Length ---
+    try:
+        req = Request(url, method="HEAD", headers={"User-Agent": USER_AGENT})
+        with urlopen(req, timeout=chunk_timeout) as r:
+            cl: str | None = r.headers.get("Content-Length")
+            if cl is not None:
+                try:
+                    return int(cl) == local_size
+                except ValueError:
+                    pass  # malformed header → fall through to Range
+    except (HTTPError, URLError):
+        pass  # 404, 405, timeout, … → fall through to Range probe
+
+    # --- attempt 2: GET Range: bytes=0-0 → Content-Range: bytes 0-0/<total> ---
+    try:
+        req = Request(
+            url,
+            headers={"User-Agent": USER_AGENT, "Range": "bytes=0-0"},
+        )
+        with urlopen(req, timeout=chunk_timeout) as r:
+            cr: str | None = r.headers.get("Content-Range")
+            if cr:
+                try:
+                    # Format: bytes 0-0/<total>
+                    total = int(cr.split("/")[-1])
+                    return total == local_size
+                except (ValueError, IndexError):
+                    pass
+    except (HTTPError, URLError):
+        pass
+
+    # Cannot determine remote size reliably → caller must re-download.
+    return False
+
+
+def _download_atomic(url: str, dest: Path, chunk: int = 1 << 20) -> None:
+    """Stream ``url`` to ``dest`` atomically.
+
+    Writes to a sibling ``.part`` file and renames on success.  On any
+    exception — including ``KeyboardInterrupt``, ``URLError`` mid-stream,
+    ``HTTPError``, or disk-full — the ``.part`` file is removed before the
+    exception propagates.
+
+    **Truncation detection**: when the server advertises a ``Content-Length``
+    response header, the final ``.part`` size is compared against it after
+    the read loop completes.  A mismatch (server closed the connection early
+    without Python's http.client raising ``IncompleteRead``) raises
+    ``DownloadError`` before ``os.replace`` is called, so the broken file is
+    never promoted to the destination.  When ``Content-Length`` is absent
+    (chunked transfer or server omits the header) the check is skipped and a
+    warning is printed — the length check is best-effort in that case.
+
+    No signal-handler installation.  Python's default
+    ``SIGINT → KeyboardInterrupt`` behaviour plus the ``finally`` block is
+    sufficient and avoids races with threads or asyncio.
+
+    Args:
+        url: Remote URL to stream.
+        dest: Final destination path.
+        chunk: Read/write chunk size in bytes.
+
+    Raises:
+        DownloadError: On HTTP errors (wrapping ``HTTPError``), network
+            errors (wrapping ``URLError``), or when the server declares a
+            ``Content-Length`` and the downloaded byte count does not match.
+            Any other exception (e.g. ``IOError`` for disk-full) propagates
+            as-is.
+    """
+    tmp: Path = dest.with_name(dest.name + ".part")
+    req = Request(url, headers={"User-Agent": USER_AGENT})
+    success = False
+    try:
+        with urlopen(req) as r:
+            # Capture Content-Length before the read loop so we can verify
+            # the downloaded size afterwards.
+            cl_header: str | None = r.headers.get("Content-Length")
+            expected_size: int | None = None
+            if cl_header is not None:
+                try:
+                    expected_size = int(cl_header)
+                except ValueError:
+                    print(
+                        colorify(
+                            f"WARNING: malformed Content-Length header {cl_header!r} "
+                            f"for {url}; truncation check disabled.",
+                            "yellow",
+                        )
+                    )
+            else:
+                print(
+                    colorify(
+                        f"WARNING: server did not send Content-Length for {url}; "
+                        "truncation detection disabled (best-effort only).",
+                        "yellow",
+                    )
+                )
+            with open(tmp, "wb") as f:
+                while True:
+                    buf: bytes = r.read(chunk)
+                    if not buf:
+                        break
+                    f.write(buf)
+
+        # Verify size BEFORE promoting the .part to the final destination.
+        # If the server closed the connection early, Python's http.client
+        # may have silently returned b"" without raising IncompleteRead.
+        if expected_size is not None:
+            actual_size: int = tmp.stat().st_size
+            if actual_size != expected_size:
+                raise DownloadError(
+                    f"truncated download: expected {expected_size} bytes, "
+                    f"got {actual_size} for {url}"
+                )
+
+        os.replace(tmp, dest)
+        success = True
+    except HTTPError as exc:
+        raise DownloadError(f"{url} -> HTTP {exc.code} {exc.reason}") from exc
+    except URLError as exc:
+        raise DownloadError(f"{url} -> {exc.reason}") from exc
+    finally:
+        if not success:
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+
+def download_annotcache(base_url, data_path, manifest, verify, force):
+    """Download eggnog.db.annotcache (optional sidecar).
+
+    Performs an inexpensive up-to-date check via HTTP HEAD + Content-Length
+    before downloading; skips the download when the local file already matches
+    the remote size (unless ``force=True``).
+
+    The artefact is optional: a 404 on both the plain and ``.gz`` URL logs a
+    yellow warning to stderr and returns cleanly (exit 0).  Any non-404
+    network error is re-raised so the caller exits non-zero.
 
     The ``.annotcache`` may be served gzip-compressed as
     ``eggnog.db.annotcache.gz`` on some mirrors.  The uncompressed name is
-    tried first; if that 404s the ``.gz`` variant is downloaded and gunzipped
-    atomically (temp file + ``os.replace``) to the final destination.
+    tried first; if that 404s the ``.gz`` variant is downloaded and
+    decompressed atomically (temp file + ``os.replace``) into the final
+    destination.
 
     DB identity is determined by an inexpensive self-fingerprint of
     ``eggnog.db`` computed at runtime (EMCACHE_IDv2); no ``eggnog.db.sha256``
-    sidecar file is required or downloaded.
+    sidecar file is required.  The ``manifest`` and ``verify`` parameters are
+    accepted for signature consistency but are not used for the annotcache
+    download — the internal fingerprint provides runtime identity verification.
 
     Args:
         base_url: Base URL for the data server.
         data_path: Directory to write files into.
-        manifest: Parsed manifest dict or ``None``.
-        verify: Whether to verify sha256 checksums.
-        force: Whether to overwrite existing files (unused here — callers
-            already gate on ``pexists``; kept for signature consistency).
+        manifest: Parsed manifest dict or ``None`` (not used for annotcache).
+        verify: Whether to verify sha256 checksums (not used for annotcache).
+        force: When ``True``, skip the up-to-date check and always download.
     """
-    # ---- eggnog.db.annotcache ----
     cache_dest = Path(data_path) / "eggnog.db.annotcache"
+    plain_url = f"{base_url.rstrip('/')}/eggnog.db.annotcache"
+    gz_url = f"{base_url.rstrip('/')}/eggnog.db.annotcache.gz"
 
-    # Try uncompressed first (preferred: single stream, no extra temp).
+    # Up-to-date check: skip the download if the local file already matches
+    # the remote Content-Length (unless --force was given).
+    if not force and _is_cache_up_to_date(cache_dest, plain_url):
+        print(colorify("  already up-to-date: eggnog.db.annotcache", "yellow"))
+        return
+
+    # Attempt 1: download the plain (uncompressed) artefact atomically.
     try:
-        download_artifact(base_url, "eggnog.db.annotcache", data_path, manifest, verify)
+        print(colorify(f"  downloading {plain_url}", "cyan"))
+        _download_atomic(plain_url, cache_dest)
         print(colorify("  eggnog.db.annotcache downloaded.", "green"))
         return
     except DownloadError as exc_plain:
         if "HTTP 404" not in str(exc_plain):
-            # Non-404 error (network, checksum, …) — surface it.
+            # Non-404 (timeout, 500, SSL, truncation): .part already removed
+            # by _download_atomic; re-raise so the caller exits non-zero.
             raise
 
-    # 404 on the plain name: try the .gz fallback.
-    gz_name = "eggnog.db.annotcache.gz"
-    gz_dest = Path(data_path) / gz_name
+    # Attempt 2: 404 on the plain name → try the .gz fallback.
+    gz_dest = Path(data_path) / "eggnog.db.annotcache.gz"
     try:
-        download_artifact(base_url, gz_name, data_path, manifest, verify)
+        print(colorify(f"  downloading {gz_url}", "cyan"))
+        _download_atomic(gz_url, gz_dest)
     except DownloadError as exc_gz:
-        print(colorify(
-            f"  (optional) eggnog.db.annotcache not available "
-            f"(tried uncompressed and .gz; last error: {exc_gz}); "
-            "emapper will use the engine path (no speed-up).",
-            "yellow",
-        ))
+        if "HTTP 404" not in str(exc_gz):
+            raise
+        # Both URLs returned 404 — the artefact is not available on this
+        # release mirror.  Log a warning and return cleanly (exit 0).
+        print(
+            colorify(
+                "  WARNING: (optional) eggnog.db.annotcache not available "
+                "(tried uncompressed and .gz); "
+                "emapper will use the engine path (no speed-up).",
+                "yellow",
+            ),
+            file=sys.stderr,
+        )
         return
 
-    # Gunzip atomically into the final destination.
+    # Decompress the .gz into the final destination atomically.
     tmp_fd, tmp_path = tempfile.mkstemp(dir=str(data_path), suffix=".annotcache.tmp")
     try:
         with gzip.open(str(gz_dest), "rb") as gz_f, os.fdopen(tmp_fd, "wb") as out_f:
             while True:
-                chunk = gz_f.read(1 << 20)
-                if not chunk:
+                buf = gz_f.read(1 << 20)
+                if not buf:
                     break
-                out_f.write(chunk)
+                out_f.write(buf)
         os.replace(tmp_path, str(cache_dest))
-        print(colorify(f"  decompressed {gz_name} → eggnog.db.annotcache", "green"))
+        print(colorify("  decompressed eggnog.db.annotcache.gz → eggnog.db.annotcache", "green"))
     except Exception:
         try:
             os.unlink(tmp_path)
@@ -338,8 +513,8 @@ def download_annotcache(base_url, data_path, manifest, verify, force):
             pass
         raise
     finally:
-        # Remove the .gz once successfully decompressed (or on failure —
-        # the caller can re-run with -f to retry from scratch).
+        # Remove the .gz regardless of decompression outcome — a re-run
+        # with -f will re-fetch it from scratch.
         try:
             gz_dest.unlink()
         except OSError:
@@ -452,18 +627,18 @@ def main():
         print(colorify("Skipping eggnog.db (already present). Use -f to force.", "lblue"))
 
     # ---- Annotation cache (optional; on-by-default; skip with --skip-annotcache) ----
+    # NOTE: unlike the other artefacts, the annotcache gate does NOT short-circuit on
+    # pexists().  download_annotcache() runs its own up-to-date check (HEAD +
+    # Content-Length) so an already-current local file is skipped with one RTT
+    # instead of a full re-download.  Passing -f forces a re-download even when the
+    # file appears current.
     if not args.skip_annotcache:
-        cache_path = os.path.join(data_path, "eggnog.db.annotcache")
-        if args.force or not pexists(cache_path):
-            if args.allyes or ask("Download annotation cache?") == "y":
-                print(colorify(f"Downloading eggnog.db.annotcache at {data_path}…", "green"))
-                download_annotcache(base_url, data_path, manifest, verify, args.force)
-            else:
-                print(colorify("Skipping annotation cache — emapper will use the engine "
-                               "path (no speed-up).", "yellow"))
-        elif not args.quiet:
-            print(colorify("Skipping eggnog.db.annotcache (already present). Use -f to force.",
-                           "lblue"))
+        if args.allyes or ask("Download annotation cache?") == "y":
+            print(colorify(f"Checking eggnog.db.annotcache at {data_path}…", "green"))
+            download_annotcache(base_url, data_path, manifest, verify, args.force)
+        else:
+            print(colorify("Skipping annotation cache — emapper will use the engine "
+                           "path (no speed-up).", "yellow"))
 
     # ---- GO namespace OBO (needed for the MF/BP/CC GO cascade) ----
     obo_dest = os.path.join(data_path, "go-basic.obo")
