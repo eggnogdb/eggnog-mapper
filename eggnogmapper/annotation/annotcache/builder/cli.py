@@ -51,7 +51,8 @@ def _build_meta(
     Args:
         source_mode: ``"tsv-shards"`` or ``"website-sidecar"``.
         source_fingerprint: SHA-256 hex string of the source.
-        source_description: Human-readable source location (stripped path).
+        source_description: Name of the source file or folder, without its path (the cache is
+            published).
         db_version: Release tag for the eggNOG DB (e.g. ``"5.0.2"``).
         eggnog_db_fingerprint: 16-char EMCACHE_IDv2 self-fingerprint of
             eggnog.db (computed by ``fingerprint_db``).
@@ -196,7 +197,7 @@ def build_from_tsv_shards(
         len(shard_paths),
     )
     source_fingerprint = _compute_tsv_fingerprint(shard_paths)
-    source_description = str(Path(shards_dir).resolve())
+    source_description = Path(shards_dir).resolve().name
 
     db_fingerprint = fingerprint_db(eggnog_db)
     obo_sha256 = file_sha256(obo)
@@ -294,7 +295,7 @@ def build_from_sidecar(
         "build_from_sidecar: computing sidecar SHA-256 for %s…", sidecar_path
     )
     source_fingerprint = file_sha256(sidecar_path)
-    source_description = str(Path(sidecar_path).resolve())
+    source_description = Path(sidecar_path).name
     db_fingerprint = fingerprint_db(eggnog_db)
     obo_sha256 = file_sha256(obo)
 

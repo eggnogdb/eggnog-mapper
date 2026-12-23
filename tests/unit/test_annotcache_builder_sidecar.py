@@ -346,3 +346,32 @@ class TestAnnotCacheReaderIntegration:
             assert cache is not None
             result = cache.lookup_bulk(_EXPECTED_IDS)
             assert set(result.keys()) == _EXPECTED_IDS
+
+
+def test_meta_does_not_store_local_paths(sidecar_db_path, tmp_path) -> None:
+    """The cache is published: its meta must not reveal the build machine's paths."""
+    import sqlite3
+
+    from eggnogmapper.annotation.annotcache.builder.cli import build_from_sidecar
+
+    db = tmp_path / "eggnog.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE version (v TEXT)")
+    conn.commit()
+    conn.close()
+    obo = tmp_path / "go-basic.obo"
+    obo.write_text("format-version: 1.2\n")
+    out = tmp_path / "out.annotcache"
+    build_from_sidecar(
+        str(sidecar_db_path),
+        str(out),
+        eggnog_db=str(db),
+        obo=str(obo),
+        db_version="7.0.0",
+        tmp_dir=str(tmp_path),
+    )
+    conn = sqlite3.connect(f"file:{out}?mode=ro", uri=True)
+    values = [v for (v,) in conn.execute("SELECT value FROM meta")]
+    conn.close()
+    assert values
+    assert not [v for v in values if "/" in v]
