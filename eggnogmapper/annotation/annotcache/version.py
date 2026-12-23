@@ -5,7 +5,7 @@ Two independent version axes exist:
 ``ANNOT_CACHE_SCHEMA_VERSION``
     Bump when the on-disk SQLite layout changes: a new column is added or
     removed, a column is renamed, the meta table key set changes, or the
-    NULL-convention for outcome-b rows is altered.  Writers stamp this exact
+    NULL convention is altered.  Writers stamp this exact
     value into ``meta.schema_version``.  Readers accept any value listed in
     ``READABLE_SCHEMA_VERSIONS``; see the dataclass comment below for the
     rationale.

@@ -10,6 +10,8 @@ row in the pytest output.
 
 import sys
 import types
+from unittest.mock import patch
+
 import pytest
 
 
@@ -50,7 +52,7 @@ def _import_parse_version():
     _stub.version = types.ModuleType("eggnogmapper.version")
     _stub.version.__VERSION__ = "3.0.1"
 
-    for name, mod in {
+    stubs = {
         "eggnogmapper": _stub,
         "eggnogmapper.common": _stub.common,
         "eggnogmapper.backends": _stub.backends,
@@ -58,11 +60,13 @@ def _import_parse_version():
         "eggnogmapper.search.search_modes": _stub.search.search_modes,
         "eggnogmapper.utils": _stub.utils,
         "eggnogmapper.version": _stub.version,
-    }.items():
-        sys.modules.setdefault(name, mod)
+    }
 
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # Stubs are visible only while the script is imported; other tests need
+    # the real package.
+    with patch.dict(sys.modules, stubs):
+        spec.loader.exec_module(module)
     return module._parse_version
 
 

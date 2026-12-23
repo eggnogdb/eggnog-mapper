@@ -34,6 +34,7 @@ import threading
 import types
 from pathlib import Path
 from typing import Generator
+from unittest.mock import patch
 
 import pytest
 
@@ -81,7 +82,7 @@ def _load_module() -> types.ModuleType:
     _stub.version = types.ModuleType("eggnogmapper.version")  # type: ignore[attr-defined]
     _stub.version.__VERSION__ = "3.0.1"  # type: ignore[attr-defined]
 
-    for name, mod in {
+    stubs = {
         "eggnogmapper": _stub,
         "eggnogmapper.common": _stub.common,
         "eggnogmapper.backends": _stub.backends,
@@ -89,12 +90,14 @@ def _load_module() -> types.ModuleType:
         "eggnogmapper.search.search_modes": _stub.search.search_modes,
         "eggnogmapper.utils": _stub.utils,
         "eggnogmapper.version": _stub.version,
-    }.items():
-        sys.modules.setdefault(name, mod)
+    }
 
     spec = importlib.util.spec_from_file_location("download_eggnog_data", script)
     module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
-    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    # Stubs are visible only while the script is imported; other tests need
+    # the real package.
+    with patch.dict(sys.modules, stubs):
+        spec.loader.exec_module(module)  # type: ignore[union-attr]
     return module
 
 

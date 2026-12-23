@@ -341,7 +341,6 @@ def annotate_batch(
         legacy per-hit annotator.
     """
     # Validate hits: apply score/evalue gates, int-cast seed IDs.
-    # TODO(v3.0.2): accept pre-validated hits to skip the second filter_out + int-cast pass on fallback.
     valid_hits, dropped_items = _validate_hits(
         batch, seed_ortholog_evalue, seed_ortholog_score, dropped_writer
     )

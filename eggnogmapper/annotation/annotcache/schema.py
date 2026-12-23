@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS meta (
 """.strip()
 
 # Schema v2: the set of seed ids that were in the ``--computed-seeds`` list
-# but for which the engine produced no annotation (outcome-b).  Membership
+# but for which the engine produced no annotation.  Membership
 # is a per-seed ``COMPUTED_NO_ANNOTATION`` signal; combined with the
 # ``cache`` table it realises a three-way state
 # (ANNOTATED / COMPUTED_NO_ANNOTATION / UNKNOWN) at the reader.

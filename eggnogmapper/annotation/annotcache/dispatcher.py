@@ -55,8 +55,7 @@ class _LazyEngine:
 
     Constructed cheaply (no DB handles, no pool) alongside the dispatcher.
     The first call to ``engine_only_annotate`` triggers pool creation and
-    signal forwarding — the same code that today lives in
-    ``Annotator._annotate_batched`` lines 375-422.
+    signal forwarding.
 
     ``shutdown()`` is idempotent and safe even when
     ``engine_only_annotate`` was never called.
@@ -85,9 +84,8 @@ class _LazyEngine:
     def _ensure_started(self) -> None:
         """Lazily initialise the pool and signal handlers (called once).
 
-        Mirrors the pool-creation block from ``Annotator._annotate_batched``
-        (lines 375-422) exactly, so signal handling and fork-COW semantics are
-        preserved.
+        Taxids and engine are loaded before the fork so that workers share
+        their memory with the parent process.
         """
         if self._started:
             return
@@ -223,7 +221,7 @@ class _LazyEngine:
 
 
 # ---------------------------------------------------------------------------
-# _validate_hit_line — local equivalent of the future batch_annotate._validate_hits
+# _validate_hit_line
 # ---------------------------------------------------------------------------
 
 
@@ -509,7 +507,6 @@ def _flush_batch(
         parsed_positions: list[int] = []
         for pos in range(n):
             slot = results[pos]
-            # TODO(v3.0.2): replace the 7-tuple isinstance duck-type with a NamedTuple sentinel for clarity.
             if isinstance(slot, tuple) and len(slot) == 7 and isinstance(slot[0], int):
                 # This is a parsed-but-not-yet-routed slot.
                 _, seed_id, _, _, _, _, _ = slot

@@ -207,13 +207,8 @@ def _row_from_sqlite(sqlite_row: tuple) -> CachedRow:
     )
 
 
-# NOTE (v3.0.1): outcome-b (seed covered by the engine but computed-with-
-# no-annotation) is NOT stored in the cache and NOT detected here. Those
-# seeds are naturally cache misses and fall back to the engine, which
-# emits the authoritative drop (reason "no_donor_orthologs") — same
-# behaviour as pre-cache runs. Adding an explicit drop-set to the cache
-# so engine init can be skipped for drop-only mixes is tracked for
-# v3.0.2; see task-log.md.
+# Seeds computed without annotation live in ``cache_no_annot`` when the cache
+# was built with --computed-seeds. Seeds in neither table go to the engine.
 
 
 class AnnotCache:
@@ -330,9 +325,9 @@ class AnnotCache:
     def evaluate_gate(self, runtime: GateInputs) -> CacheGateResult:
         """Decide whether this cache is usable for the current run.
 
-        Implements the spec's AND-gate over every manifest-recorded
-        parameter.  Returns a ``CacheGateResult`` carrying the first
-        mismatched reason when ``usable is False``.
+        Checks every parameter recorded in the cache's meta table and
+        returns a ``CacheGateResult`` with the first mismatched reason
+        when ``usable is False``.
 
         Args:
             runtime: Snapshot of the current Annotator state.
