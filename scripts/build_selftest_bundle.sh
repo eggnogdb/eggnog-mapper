@@ -10,6 +10,7 @@ W=$(mktemp -d "$(dirname "$OUT")/selftest.XXXXXX"); mkdir "$W/golden" "$W/run"
 cp -r "$OLD/data" "$OLD/fixtures" "$W/"
 for c in proteins:proteins.faa CDS:cds.fna genome:genome.fna metagenome:metagenome.fna; do
   t=${c%%:*}; x=(); [[ $t != genome ]] || x=(--genepred search)
+  [[ $t != metagenome ]] || x=(--genepred prodigal)
   "$@" -i "$W/fixtures/${c#*:}" --itype "$t" -m diamond --data_dir "$W/data" \
     --output_dir "$W/run" -o "$t" --cpu 1 --override "${x[@]}" > "$W/run/$t.log" 2>&1
   grep -v '^##' "$W/run/$t.emapper.annotations" > "$W/golden/$t.annotations"
@@ -17,9 +18,11 @@ for c in proteins:proteins.faa CDS:cds.fna genome:genome.fna metagenome:metageno
 import sys
 def read(path):
     rows = [l.rstrip("\n").split("\t") for l in open(path) if not l.startswith("##")]
-    return rows[0], {r[0]: dict(zip(rows[0], r)) for r in rows[1:]}
+    return rows[0], {r[1]: dict(zip(rows[0], r)) for r in rows[1:]}  # by seed
 (ho, old), (hn, new) = map(read, sys.argv[1:])
 common = [c for c in ho if c in hn and c != "annotation_confidence"]
+if "metagenome" in sys.argv[1]:  # the gene predictor sets gene names and limits
+    common = [c for c in common if c not in ("#query", "evalue", "score")]
 bad = set(old) ^ set(new) or [(q, c) for q in old for c in common if old[q][c] != new[q][c]]
 if bad:
     sys.exit(f"ERROR: annotations changed: {bad}")
